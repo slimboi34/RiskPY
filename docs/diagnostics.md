@@ -29,11 +29,12 @@ riskpy-doctor — RiskPY 0.10.0
                           → pip install pandas
   …
   ok    selfcheck         68 identities verified in 0.16s (core, special, quant, life, rates, credit)
-  ok    tools             33 of 33 calculators available
-  ok    mcp_server        the MCP server builds and lists 37 tools; command /…/bin/riskpy-mcp
+  ok    tools             34 of 34 calculators available
+  ok    mcp_server        the MCP server builds and lists 38 tools; command /…/bin/riskpy-mcp
+  ok    agents            riskpy.agent / riskpy.swarm are ready; providers from the environment: anthropic (ANTHROPIC_API_KEY set)
   ok    platform          Darwin 25.1.0 arm64
 
-14 ok, 1 warn, 0 fail — works, with warnings
+15 ok, 1 warn, 0 fail — works, with warnings
 ```
 
 | check | what it looks at |
@@ -47,6 +48,7 @@ riskpy-doctor — RiskPY 0.10.0
 | `selfcheck` | a subset of `riskpy-verify` (core, special functions, quant, life, rates, credit) |
 | `tools` | the agent tools load; which need an extra |
 | `mcp_server` | the MCP server builds, how many tools it lists, and where `riskpy-mcp` is |
+| `agents` | `riskpy.agents` loads, which model providers the environment configures (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` — reported as set or not, never shown), and a warning for an `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` that is not HTTPS or loopback (new in 0.10.0) |
 | `platform` | the OS and architecture, for bug reports |
 
 A missing optional extra is a **warn**; a broken core, a failing identity or an MCP server that
