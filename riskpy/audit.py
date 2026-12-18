@@ -71,6 +71,7 @@ __all__ = ["Ledger", "ChainReport", "ReplayReport", "ENV", "GENESIS", "start", "
            "digest", "verify_chain", "replay", "report", "status", "main"]
 
 ENV = "RISKPY_AUDIT_FILE"
+AGENT_EVENT_PREFIX = "agent:"   # entries riskpy.agents writes: provenance, not calculations
 GENESIS = "0" * 64          # the "previous digest" of the first entry
 
 # Result fields that legitimately differ between two runs of the same call.
@@ -995,7 +996,9 @@ class ReplayReport:
     ``[{seq, tool, reason}]``); ``recorded_versions`` (the RiskPY versions in the ledger);
     ``version`` (the version that replayed it); ``rel_tol`` / ``abs_tol``; ``replayed``
     (how many entries were looked at: all of them, except in a capped
-    :func:`status` check, which replays only the most recent).
+    :func:`status` check, which replays only the most recent); ``events`` (entries an agent
+    or swarm wrote — ``agent:model``, ``agent:start``, ``agent:refused`` … — which are
+    provenance, not calculations, so there is nothing to recompute; new in 0.10.0).
     """
 
     chain: ChainReport
@@ -1008,6 +1011,7 @@ class ReplayReport:
     rel_tol: float = 1e-9
     abs_tol: float = 1e-12
     replayed: Optional[int] = None
+    events: int = 0
 
     @property
     def ok(self) -> bool:
@@ -1022,7 +1026,7 @@ class ReplayReport:
         return {"ok": self.ok, "chain": self.chain.to_dict(), "entries": self.entries, "matched": self.matched,
                 "drifted": self.drifted, "skipped": self.skipped, "recorded_versions": self.recorded_versions,
                 "version": self.version, "rel_tol": self.rel_tol, "abs_tol": self.abs_tol,
-                "replayed": self.entries if self.replayed is None else self.replayed}
+                "replayed": self.entries if self.replayed is None else self.replayed, "events": self.events}
 
     def summary(self) -> str:
         """A few lines of text: the chain, the counts, and each drifted or skipped call."""
@@ -1031,8 +1035,9 @@ class ReplayReport:
         lines = [
             f"chain     {'intact' if self.chain.ok else 'BROKEN at entry ' + str(self.chain.broken_at)}"
             f" ({self.chain.entries} entries, head {self.chain.head[:16]}…)",
-            f"replayed  {self.matched} matched, {len(self.drifted)} drifted, {len(self.skipped)} skipped{partial} "
-            f"(recorded with RiskPY {', '.join(self.recorded_versions) or '?'}; replayed with {self.version})",
+            f"replayed  {self.matched} matched, {len(self.drifted)} drifted, {len(self.skipped)} skipped{partial}"
+            + (f", {self.events} agent events" if self.events else "") + " "
+            + f"(recorded with RiskPY {', '.join(self.recorded_versions) or '?'}; replayed with {self.version})",
         ]
         if not self.chain.ok:
             lines.append(f"  entry {self.chain.broken_at}: {self.chain.reason}")
@@ -1062,6 +1067,10 @@ def _replay_one(tools: Any, position: int, entry: Item, rel_tol: float, abs_tol:
     def skip(reason: str) -> Tuple[str, dict]:
         return "skipped", {"seq": seq, "tool": name, "reason": reason}
 
+    if isinstance(name, str) and name.startswith(AGENT_EVENT_PREFIX):
+        # A model reply, a refused tool call, an agent's start or finish (riskpy.agents): provenance. The
+        # calculations the agent ran are entries of their own and are replayed like any other.
+        return "event", {}
     if "result" not in entry and "error" not in entry:
         return skip("the entry has neither a result nor an error")
     if "error" in entry and not isinstance(entry["error"], dict):
@@ -1171,6 +1180,8 @@ def _replay_items(items: Sequence[Item], chain: ChainReport, rel_tol: float, abs
                                                               f"{exc})", 300)}
             if outcome == "matched":
                 out.matched += 1
+            elif outcome == "event":
+                out.events += 1
             elif outcome == "drifted":
                 drifted.append((index, detail))
             else:

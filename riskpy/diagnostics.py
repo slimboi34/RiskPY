@@ -244,6 +244,30 @@ def _mcp() -> Dict[str, Any]:
     return _check("mcp_server", OK, msg + f"; command {command}")
 
 
+def _agents() -> Dict[str, Any]:
+    """riskpy.agents loads, and which model providers the environment configures — never the keys."""
+    try:
+        from . import agents
+        agents.tool_schemas("anthropic", tools=["expected_loss"])
+        found = agents.configured_providers()
+    except Exception as exc:  # noqa: BLE001
+        return _check("agents", FAIL, f"riskpy.agents does not load: {type(exc).__name__}: {exc}",
+                      "Report this at https://github.com/slimboi34/RiskPY/issues (RP900).")
+    insecure = [f for f in found if f.get("secure") is False]
+    if insecure:
+        return _check("agents", WARN, "a provider base URL in the environment is refused: "
+                      + "; ".join(f"{f['env']}: {f['problem']}" for f in insecure),
+                      "Use https:// (plain http:// only for loopback, e.g. a local Ollama server). RP602.",
+                      providers=found)
+    keys = [f"{f['provider']} ({f['env']} set)" for f in found if f["configured"] and "secure" not in f]
+    if not keys:
+        return _check("agents", OK, "riskpy.agent / riskpy.swarm are ready; no provider key in the environment (set "
+                      "ANTHROPIC_API_KEY, or OPENAI_API_KEY with RISKPY_OPENAI_MODEL, or use provider='ollama:MODEL')",
+                      providers=found)
+    return _check("agents", OK, "riskpy.agent / riskpy.swarm are ready; providers from the environment: "
+                  + ", ".join(keys), providers=found)
+
+
 def _platform() -> Dict[str, Any]:
     return _check("platform", OK, f"{platform.system()} {platform.release()} {platform.machine()}",
                   system=platform.system(), machine=platform.machine())
@@ -252,7 +276,7 @@ def _platform() -> Dict[str, Any]:
 def checks() -> List[Dict[str, Any]]:
     """Run every check; a check that itself crashes is reported as a failure, never raised."""
     out: List[Dict[str, Any]] = []
-    for fn in (_python, _version, _core, _extras, _selfcheck, _tools, _mcp, _platform):
+    for fn in (_python, _version, _core, _extras, _selfcheck, _tools, _mcp, _agents, _platform):
         try:
             result = fn()
         except Exception as exc:  # pragma: no cover - a check must never take the doctor down

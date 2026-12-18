@@ -32,6 +32,8 @@ MODULES = (
                 "Euler allocation of TVaR/VaR, nearest correlation matrix (closed forms are pure Python; sampling "
                 "and allocation need NumPy)", ""),
     ("audit", "the audit ledger: record tool calls in full, hash-chained; verify, replay, report", ""),
+    ("agents", "secure agents and swarms over your own AI API (Anthropic, OpenAI-compatible, local Ollama): tool "
+               "schemas for your client, the tool-call executor, agent(), swarm(), budgets, a scripted provider", ""),
     ("viz", "twenty-two charts on one theme", "viz"),
     ("verify", "the verification suite: every identity the library claims, checked", ""),
     ("errors", "the error catalogue: stable codes, the parameter at fault, the fix", ""),
@@ -273,7 +275,26 @@ def build() -> str:
     for t in d["tools"]:
         needs = "" if not t["requires"] else ("NumPy" if t["available"] else f"NumPy — `{t['install']}`")
         lines.append(f"| `{t['name']}` | {needs} | {t['description']} |")
-    lines += ["", "## The compiled core (`import riskpy`)", ""]
+    lines += [
+        "",
+        "## Agents over your own AI API",
+        "",
+        "- Your own client: `riskpy.tool_schemas(format=\"anthropic\"|\"openai\"|\"mcp\", tools=[...])` gives the "
+        "tool definitions; `riskpy.execute_tool_call(call, tools=[...])` validates and runs one model tool call "
+        "(allowlist, limits, audit ledger) and returns a result with `.to_anthropic()` / `.to_openai()` / `.to_mcp()`.",
+        "- One agent: `riskpy.agent(task, tools=[...], provider=\"anthropic\", output_schema={...})` — `tools` is a "
+        "required allowlist; caps `max_turns`, `max_tool_calls`, `max_tokens`, `max_seconds`; returns `AgentResult` "
+        "(`ok`, `output`, `stop`, `error`, `tool_calls`, `ledger_head`) and never raises for model or provider "
+        "failures (RP6xx codes in `error`).",
+        "- A swarm: `riskpy.swarm(job, shape=\"fan_out\"|\"vote\"|\"review\", tools=[...], tasks={...})` — one shared "
+        "`Budget`; each worker's provenance in `SwarmResult.workers`.",
+        "- Providers: `\"anthropic\"` (ANTHROPIC_API_KEY; default model `claude-opus-5-5`, also `claude-sonnet-5-5`, "
+        "`claude-haiku-5-5`), `\"openai:MODEL\"` (OPENAI_API_KEY, OPENAI_BASE_URL), `\"ollama:MODEL\"`, "
+        "`\"openrouter:MODEL\"`; HTTPS only except loopback; keys never appear in errors, repr or the ledger. "
+        "`riskpy.agents.ScriptedProvider` runs everything offline for tests.",
+        "",
+        "## The compiled core (`import riskpy`)", "",
+    ]
     for c in d["core"]:
         lines.append(f"- `{c['name']}` — {c['doc']} · methods: {', '.join(f'`{m}`' for m in c['methods'])}")
     lines += ["", "## Modules", ""]

@@ -33,6 +33,9 @@ RP4xx   a tool call that is wrong as a call: unknown tool, unknown or
         or a call the client cancelled
 RP5xx   data that is malformed as a whole: a life table, a claims
         triangle, a yield curve's knots, a transition matrix, a file
+RP6xx   an agent or swarm over a model provider (riskpy.agents): not
+        configured, an insecure endpoint, a failed or unusable reply, a
+        budget used up, output that misses its schema, a refusal
 RP9xx   something RiskPY did not expect — a bug worth reporting
 ======  ==================================================================
 
@@ -61,6 +64,7 @@ FAMILIES = {
     "RP3": "numerical",
     "RP4": "tool call",
     "RP5": "data",
+    "RP6": "agents and model providers",
     "RP9": "internal",
 }
 
@@ -262,6 +266,13 @@ CATALOGUE: Dict[str, Dict[str, str]] = {
         "hint": "Nothing to fix: call again if the answer is still wanted, with fewer scenarios or trials if it was "
                 "cancelled for taking too long.",
     },
+    "RP409": {
+        "title": "Tool not allowed",
+        "meaning": "A model asked to call a tool that is not on the agent's allowlist (riskpy.agent(tools=...), "
+                   "riskpy.execute_tool_call(tools=...)). The call was not run; the refusal is recorded in the audit "
+                   "ledger as an agent:refused entry.",
+        "hint": "Use only the tools offered. To grant another tool, add it to the allowlist.",
+    },
     # -- RP5xx: data --------------------------------------------------------------------
     "RP501": {
         "title": "Invalid life table",
@@ -291,6 +302,61 @@ CATALOGUE: Dict[str, Dict[str, str]] = {
         "title": "File or I/O error",
         "meaning": "A file could not be read or written (an export, a context pack, a trace file).",
         "hint": "Check the path exists and is writable.",
+    },
+    # -- RP6xx: agents and model providers ---------------------------------------------
+    "RP601": {
+        "title": "Model provider not configured",
+        "meaning": "No API key or no model for the provider asked for: ANTHROPIC_API_KEY, OPENAI_API_KEY (with "
+                   "RISKPY_OPENAI_MODEL) or OPENROUTER_API_KEY is unset, a model id is malformed, or the provider "
+                   "spec is unknown.",
+        "hint": "Set the API key in the environment, or pass provider='anthropic' / 'openai:MODEL' / 'ollama:MODEL'. "
+                "riskpy-doctor shows what the environment configures.",
+    },
+    "RP602": {
+        "title": "Insecure provider endpoint",
+        "meaning": "A provider base URL would expose the API key: it is not https:// (plain http:// is allowed only "
+                   "for loopback, such as a local Ollama server), it carries credentials, a query or control "
+                   "characters, or it has no host.",
+        "hint": "Use an https:// base URL (or http://127.0.0.1 for a local model) and pass the key as api_key or "
+                "through the environment.",
+    },
+    "RP603": {
+        "title": "Provider request failed",
+        "meaning": "The model provider could not be reached, answered with an HTTP error after retries, redirected "
+                   "(redirects are never followed, so the key cannot leak to another host), or did not answer in "
+                   "time.",
+        "hint": "Read the HTTP status in the message: 401 is the key, 404 the model or URL, 429 rate limiting.",
+    },
+    "RP604": {
+        "title": "Provider reply unusable",
+        "meaning": "The provider's reply was not the JSON expected, was larger or nested deeper than "
+                   "riskpy.agents.AGENT_LIMITS allow, or a scripted provider ran out of responses.",
+        "hint": "Check base_url points at a Messages API (Anthropic) or Chat Completions API (OpenAI-compatible).",
+    },
+    "RP605": {
+        "title": "Agent budget used up",
+        "meaning": "An agent or swarm reached a cap before finishing: max_turns, max_tool_calls, max_tokens, "
+                   "max_seconds, or a reply cut off at max_output_tokens. The run stopped; what it did is in the "
+                   "result and the audit ledger.",
+        "hint": "Raise the cap named in the error (Budget(...) or the agent's max_* arguments), or narrow the task.",
+    },
+    "RP606": {
+        "title": "Output does not match the schema",
+        "meaning": "The agent's answer did not match output_schema after the attempts allowed, or a swarm's reviewer "
+                   "did not approve the answer within the rounds allowed.",
+        "hint": "Simplify the schema, describe the fields in the task, or allow more attempts or rounds.",
+    },
+    "RP607": {
+        "title": "Model declined",
+        "meaning": "The model refused the request (a refusal stop reason or a content filter).",
+        "hint": "Rephrase the task; nothing was computed after the refusal.",
+    },
+    "RP608": {
+        "title": "Invalid agent configuration",
+        "meaning": "An agent or swarm was set up wrongly: no tool allowlist, a cap that is not a positive whole "
+                   "number, an output_schema that is not a small JSON Schema object, a bad name, or a fan_out "
+                   "swarm without tasks.",
+        "hint": "Pass tools=[...] (least privilege), positive caps, and a JSON Schema dict for output_schema.",
     },
     # -- RP9xx: internal ----------------------------------------------------------------
     "RP900": {
