@@ -40,6 +40,15 @@ result.plot("dashboard")         # distribution, exceedance, convergence, tornad
 [![Python](https://img.shields.io/pypi/pyversions/open-riskpy.svg)](https://pypi.org/project/open-riskpy/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+> **v0.10.0** — **secure agents and swarms over your own AI API.** `riskpy.agent(...)` runs a
+> tool-using agent on Claude (`ANTHROPIC_API_KEY`), any OpenAI-compatible API or a local Ollama
+> model, with an explicit tool allowlist, hard caps on turns, tool calls, tokens and seconds,
+> schema-checked output, and every model reply and tool call in the audit ledger;
+> `riskpy.swarm(...)` runs several on one job under one budget (fan-out and reduce, vote,
+> analyst and reviewer). Already have a client? `riskpy.tool_schemas(...)` and
+> `riskpy.execute_tool_call(...)` give it the tools and run its calls safely. Still zero
+> dependencies. Plus a `layer_loss` tool and a security refresh. See [RELEASE_NOTES.md](RELEASE_NOTES.md).
+>
 > **v0.9.0** — the compiled core is now **Rust** (PyO3, built by maturin) instead of C++,
 > with the same classes, methods, arguments, defaults and errors, so nothing that imports
 > `riskpy` changes. One abi3 wheel per platform serves CPython 3.10 and later, and
@@ -127,7 +136,8 @@ result.plot("dashboard")         # distribution, exceedance, convergence, tornad
 | **`riskpy.rates`** | Yield curves (bootstrap, Nelson–Siegel, Svensson), bonds with duration, convexity, DV01, z-spread; Vasicek and CIR with closed-form bonds and simulated paths | — / NumPy |
 | **`riskpy.credit`** | Merton, hazard rates and CDS, Vasicek / Basel ASRF with IRB capital, one-factor copula portfolio simulation, rating transition matrices | — / NumPy |
 | **`riskpy.verify`** | The verification suite: 125 checks against closed forms, published tables and identities — 139 with SciPy installed as an oracle — plus benchmarks. `riskpy-verify` on the command line | NumPy |
-| **`riskpy.tools`**, **`riskpy.audit`** | 33 verified calculators as agent tools (CLI, Python, MCP) with coded errors; a hash-chained ledger of every call that can be verified, replayed and reported | — |
+| **`riskpy.tools`**, **`riskpy.audit`** | 34 verified calculators as agent tools (CLI, Python, MCP) with coded errors; a hash-chained ledger of every call that can be verified, replayed and reported | — |
+| **`riskpy.agents`** | agents and swarms over your own AI API (Anthropic, OpenAI-compatible, Ollama) with allowlists, budgets and a full audit trail; tool schemas and a safe executor for your own client | — |
 | **Compiled core** | `FactorModel`, `MonteCarloSimulator`, `LossTriangle`, `FourierTransform`, `ExperienceRating`, `ExposureRating`, `RateAnalyzer`, `ActuarialMath`, `RiskEngine`, `ExcelExporter`, the optional Tkinter `UnderwritingApp` | — |
 
 Every layer is imported lazily, so `import riskpy` on a machine with nothing
@@ -188,7 +198,7 @@ quant.heston_price(S=100, K=100, T=1, r=0.03, v0=0.04, kappa=2, theta=0.04, xi=0
 ## For AI agents
 
 ```bash
-riskpy-tools                         # 33 verified calculators as tools, with JSON schemas
+riskpy-tools                         # 34 verified calculators as tools, with JSON schemas
 riskpy-tools call black_scholes '{"S": 100, "K": 100, "T": 1, "r": 0.05, "sigma": 0.2}'   # 10.4506
 riskpy-mcp                           # the same tools over MCP  (pip install "open-riskpy[mcp]")
 riskpy-context                       # the library described for the model about to use it
@@ -239,6 +249,37 @@ verify` shows whether anything was altered, `riskpy-audit replay` recomputes eve
 [diagnostics](https://slimboi34.github.io/RiskPY/diagnostics/), the
 [audit ledger](https://slimboi34.github.io/RiskPY/audit/) and the
 [error codes](https://slimboi34.github.io/RiskPY/errors/).
+
+### Agents and swarms over your own AI API
+
+RiskPY can run the agent itself, on your own key, with nothing extra to install:
+
+```python
+import riskpy
+
+res = riskpy.agent(
+    "Three large losses a year, mean 2m, sd 4m. Price the per-risk layer 5m xs 5m.",
+    tools=["layer_loss", "aggregate_loss"],     # the allowlist: the agent can call nothing else
+    provider="anthropic",                        # ANTHROPIC_API_KEY; claude-opus-5-5 by default
+    output_schema={"type": "object", "properties": {"expected_layer_loss": {"type": "number"}},
+                   "required": ["expected_layer_loss"]},
+    max_turns=6, max_seconds=120,
+)
+res.output, res.stop, res.ledger_head      # the checked answer, why it stopped, the digest to quote
+
+riskpy.swarm("Stress-test the portfolio", shape="fan_out", tasks={"property": "...", "motor": "..."},
+             tools=["aggregate_loss", "capital_aggregate"], provider="anthropic")
+```
+
+Providers: `"anthropic"` (also `"anthropic:claude-sonnet-5-5"`, `"anthropic:claude-haiku-5-5"`),
+`"openai:MODEL"` (any Chat Completions API via `OPENAI_BASE_URL`), `"ollama:MODEL"`,
+`"openrouter:MODEL"`. Keys never appear in errors, `repr` or the ledger; a key is only sent over
+HTTPS (plain HTTP only to loopback) and redirects are refused. Tool results go back to the model
+as escaped JSON marked as untrusted data. With your own client instead:
+`riskpy.tool_schemas(format="anthropic" | "openai" | "mcp", tools=[...])` and
+`riskpy.execute_tool_call(call, tools=[...]).to_anthropic()`. `riskpy.agents.ScriptedProvider`
+runs all of it offline for tests. See [Agents over your own AI API](https://slimboi34.github.io/RiskPY/agents-api/)
+and [`examples/agent_price_layer.py`](examples/agent_price_layer.py).
 
 ## Verification
 

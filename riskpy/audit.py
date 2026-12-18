@@ -65,12 +65,13 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
-from .errors import InputError, _quote_path
+from .errors import InputError, _open_fd_regular, _quote_path
 
 __all__ = ["Ledger", "ChainReport", "ReplayReport", "ENV", "GENESIS", "start", "stop", "active", "record", "load",
            "digest", "verify_chain", "replay", "report", "status", "main"]
 
 ENV = "RISKPY_AUDIT_FILE"
+AGENT_EVENT_PREFIX = "agent:"   # entries riskpy.agents writes: provenance, not calculations
 GENESIS = "0" * 64          # the "previous digest" of the first entry
 
 # Result fields that legitimately differ between two runs of the same call.
@@ -109,6 +110,8 @@ _MAX_SEQ = 2 ** 53          # a "seq" at or above this is not a ledger's
 _TAG = "$riskpy"
 _MAX_DEPTH = 256            # deeper arguments are stored as an "unserialisable" placeholder
 _BIG_INT_BITS = 2000        # wider integers are stored in hex (JSON readers refuse > 4,300 digits)
+_ARRAY_ITEM_BYTES = 1 << 16 # the widest array item replay rebuilds (a 16,384-character "U" string)
+_ARRAY_BYTES = 1 << 26      # the largest array replay rebuilds: 64 MB
 _ARRAY_KINDS = "biufUSO"    # NumPy dtype kinds that round-trip: bool, ints, floats, strings, bytes, objects
 
 
@@ -226,8 +229,16 @@ def _decode(value: Any, depth: int = 0) -> Any:
                 raise ValueError(dtype)
             if tag == "numpy":
                 return dtype.type(_decode(value["value"], depth + 1))
-            data = [_decode(v, depth + 1) for v in value["data"]]
+            # A crafted tag must not make the replay allocate what it likes: "S400000000" is a 400 MB
+            # item for a one-character string. Real arrays of strings or bytes have short items.
+            if not isinstance(value["data"], list) or dtype.itemsize > _ARRAY_ITEM_BYTES or \
+                    len(value["data"]) * max(dtype.itemsize, 1) > _ARRAY_BYTES:
+                raise _CannotRebuild(f"an argument's array is larger than replay rebuilds ({_ARRAY_BYTES} bytes, "
+                                     f"{_ARRAY_ITEM_BYTES} per item)")
             shape = tuple(int(n) for n in value["shape"])
+            if math.prod(shape) != len(value["data"]):
+                raise ValueError(shape)
+            data = [_decode(v, depth + 1) for v in value["data"]]
             if dtype.kind == "O":
                 array = np.empty(len(data), dtype=object)
                 for k, item in enumerate(data):
@@ -369,7 +380,7 @@ def _scan_tail(path: str) -> Tuple[int, str, bool]:
     verify_chain reports the damage instead of the chain quietly skipping over it.
     """
     try:
-        fh = open(path, "rb")
+        fh = _open_regular(path)
     except FileNotFoundError:
         return 0, GENESIS, True
     with fh:
@@ -386,6 +397,11 @@ def _scan_tail(path: str) -> Tuple[int, str, bool]:
             if prev is None:
                 prev = hashlib.sha256(line).hexdigest()
         return 0, (prev or GENESIS), ends_with_newline
+
+
+def _open_regular(path: str) -> Any:
+    """A regular file opened for binary reading (OSError for a FIFO, device or directory)."""
+    return os.fdopen(_open_fd_regular(path, os.O_RDONLY | getattr(os, "O_BINARY", 0)), "rb")
 
 
 def _file_key(st: os.stat_result) -> Tuple[int, int, int, int]:
@@ -549,7 +565,7 @@ class Ledger:
                 self.entries.append(entry)
                 return entry
             flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
-            fd = os.open(self.path, flags, 0o666)
+            fd = _open_fd_regular(self.path, flags, 0o666)
             try:
                 with _appending(fd):
                     seq, prev, ends_with_newline = self._tail_info()
@@ -735,7 +751,7 @@ def _read(source: Source) -> List[Item]:
         path = os.fspath(source)
         items: List[Item] = []
         try:
-            with open(path, "rb") as fh:
+            with _open_regular(path) as fh:
                 for number, raw in enumerate(fh, 1):
                     if not raw.strip():
                         continue
@@ -802,40 +818,42 @@ class ChainReport:
                 "reason": self.reason}
 
 
-def _verify(items: Sequence[Item]) -> Tuple[ChainReport, List[str]]:
-    """The chain report and the digests of the entries before any break."""
-    prev, digests = GENESIS, []
-    for position, entry in enumerate(items, 1):
+def _verify(items: Sequence[Item], start: int = 0, start_prev: str = GENESIS) -> Tuple[ChainReport, List[str]]:
+    """The chain report and the digests of the entries before any break. ``start`` and
+    ``start_prev`` continue a chain whose first ``start`` entries were verified earlier."""
+    prev, digests = start_prev, []
+    total = start + len(items)
+    for position, entry in enumerate(items, start + 1):
         if isinstance(entry, _Damaged):
-            return ChainReport(False, len(items), prev, position, entry.reason), digests
+            return ChainReport(False, total, prev, position, entry.reason), digests
         seq = entry.get("seq", position)
         # The position, never the entry's own claim: a foreign line saying "seq": 999 is still where it is.
         # (Once the sequence check below has passed, the two are equal anyway.)
         where = position
         if not isinstance(entry.get("digest"), str):
-            return ChainReport(False, len(items), prev, where, "the entry has no digest"), digests
+            return ChainReport(False, total, prev, where, "the entry has no digest"), digests
         if seq != position:
-            return ChainReport(False, len(items), prev, position,
+            return ChainReport(False, total, prev, position,
                                f"sequence number {_clip(_safe_repr(seq), 40)} where {position} was expected: an "
                                "entry was removed, inserted or reordered"), digests
         if entry.get("prev") != prev:
-            return ChainReport(False, len(items), prev, where,
+            return ChainReport(False, total, prev, where,
                                "the entry does not link to the one before it: an entry was removed, inserted or "
                                "reordered"), digests
         try:
             expected = hashlib.sha256(_canonical(entry).encode("ascii")).hexdigest()
         except RecursionError:
-            return ChainReport(False, len(items), prev, where, "the entry is nested too deeply to hash"), digests
+            return ChainReport(False, total, prev, where, "the entry is nested too deeply to hash"), digests
         except (TypeError, ValueError):
-            return ChainReport(False, len(items), prev, where,
+            return ChainReport(False, total, prev, where,
                                "the entry holds a value that is not finite JSON"), digests
         if expected != entry["digest"]:
-            return ChainReport(False, len(items), prev, where,
+            return ChainReport(False, total, prev, where,
                                "the digest does not match the entry: its content was changed after it was "
                                "recorded"), digests
         prev = entry["digest"]
         digests.append(prev)
-    return ChainReport(True, len(items), prev), digests
+    return ChainReport(True, total, prev), digests
 
 
 def _expected(chain: ChainReport, digests: List[str], expected_head: Optional[str],
@@ -995,7 +1013,9 @@ class ReplayReport:
     ``[{seq, tool, reason}]``); ``recorded_versions`` (the RiskPY versions in the ledger);
     ``version`` (the version that replayed it); ``rel_tol`` / ``abs_tol``; ``replayed``
     (how many entries were looked at: all of them, except in a capped
-    :func:`status` check, which replays only the most recent).
+    :func:`status` check, which replays only the most recent); ``events`` (entries an agent
+    or swarm wrote — ``agent:model``, ``agent:start``, ``agent:refused`` … — which are
+    provenance, not calculations, so there is nothing to recompute; new in 0.10.0).
     """
 
     chain: ChainReport
@@ -1008,6 +1028,7 @@ class ReplayReport:
     rel_tol: float = 1e-9
     abs_tol: float = 1e-12
     replayed: Optional[int] = None
+    events: int = 0
 
     @property
     def ok(self) -> bool:
@@ -1022,7 +1043,7 @@ class ReplayReport:
         return {"ok": self.ok, "chain": self.chain.to_dict(), "entries": self.entries, "matched": self.matched,
                 "drifted": self.drifted, "skipped": self.skipped, "recorded_versions": self.recorded_versions,
                 "version": self.version, "rel_tol": self.rel_tol, "abs_tol": self.abs_tol,
-                "replayed": self.entries if self.replayed is None else self.replayed}
+                "replayed": self.entries if self.replayed is None else self.replayed, "events": self.events}
 
     def summary(self) -> str:
         """A few lines of text: the chain, the counts, and each drifted or skipped call."""
@@ -1031,8 +1052,9 @@ class ReplayReport:
         lines = [
             f"chain     {'intact' if self.chain.ok else 'BROKEN at entry ' + str(self.chain.broken_at)}"
             f" ({self.chain.entries} entries, head {self.chain.head[:16]}…)",
-            f"replayed  {self.matched} matched, {len(self.drifted)} drifted, {len(self.skipped)} skipped{partial} "
-            f"(recorded with RiskPY {', '.join(self.recorded_versions) or '?'}; replayed with {self.version})",
+            f"replayed  {self.matched} matched, {len(self.drifted)} drifted, {len(self.skipped)} skipped{partial}"
+            + (f", {self.events} agent events" if self.events else "") + " "
+            + f"(recorded with RiskPY {', '.join(self.recorded_versions) or '?'}; replayed with {self.version})",
         ]
         if not self.chain.ok:
             lines.append(f"  entry {self.chain.broken_at}: {self.chain.reason}")
@@ -1062,6 +1084,10 @@ def _replay_one(tools: Any, position: int, entry: Item, rel_tol: float, abs_tol:
     def skip(reason: str) -> Tuple[str, dict]:
         return "skipped", {"seq": seq, "tool": name, "reason": reason}
 
+    if isinstance(name, str) and name.startswith(AGENT_EVENT_PREFIX):
+        # A model reply, a refused tool call, an agent's start or finish (riskpy.agents): provenance. The
+        # calculations the agent ran are entries of their own and are replayed like any other.
+        return "event", {}
     if "result" not in entry and "error" not in entry:
         return skip("the entry has neither a result nor an error")
     if "error" in entry and not isinstance(entry["error"], dict):
@@ -1171,6 +1197,8 @@ def _replay_items(items: Sequence[Item], chain: ChainReport, rel_tol: float, abs
                                                               f"{exc})", 300)}
             if outcome == "matched":
                 out.matched += 1
+            elif outcome == "event":
+                out.events += 1
             elif outcome == "drifted":
                 drifted.append((index, detail))
             else:
@@ -1390,6 +1418,69 @@ def _failure_text(ledger: Ledger) -> str:
             f"the ledger ({reasons}).{advice} ")
 
 
+def _verify_incrementally(ledger: Ledger) -> ChainReport:
+    """The chain report of a file ledger, re-checking only what was appended since the last call.
+
+    The verified prefix is remembered as (file identity, byte offset, entries, head). It is
+    reused only if the file is the same file, is at least that long, and the line just before
+    the offset is still the entry with that sequence number and digest; anything else (a
+    truncated, replaced or rewritten tail) verifies the whole file again. A change to an older
+    entry that leaves the remembered tail line in place is caught by verify_chain / riskpy-audit
+    verify, which always read everything.
+    """
+    path = ledger.path
+    assert path is not None
+    with _open_regular(path) as fh:
+        st = os.fstat(fh.fileno())
+        size = st.st_size
+        cache = getattr(ledger, "_verified", None)
+        start, prev, offset = 0, GENESIS, 0
+        if cache is not None and cache[0] == (st.st_dev, st.st_ino) and cache[1] <= size:
+            _, cached_offset, cached_entries, cached_head = cache
+            last = next(_lines_backwards(fh, cached_offset), None) if cached_offset else None
+            entry = _parse_line(last) if last is not None else None
+            if isinstance(entry, dict) and entry.get("digest") == cached_head and entry.get("seq") == cached_entries:
+                start, prev, offset = cached_entries, cached_head, cached_offset
+        fh.seek(offset)
+        position, count = offset, start
+        broken: Optional[ChainReport] = None
+        for number, raw in enumerate(fh, 1):          # streamed: one line in memory at a time
+            position += len(raw)
+            if not raw.strip():
+                continue
+            entry = _parse_line(raw)
+            item: Item = entry if isinstance(entry, dict) else _Damaged(number, entry)
+            if broken is None:
+                one, _ = _verify([item], count, prev)
+                if not one.ok:
+                    broken = one
+                else:
+                    prev = one.head
+            count += 1
+        if broken is not None:
+            return ChainReport(False, count, broken.head, broken.broken_at, broken.reason)
+        ledger._verified = ((st.st_dev, st.st_ino), position, count, prev)
+        return ChainReport(True, count, prev)
+
+
+def _last_items(path: str, count: Optional[int]) -> List[Item]:
+    """The last ``count`` entries of a ledger file (all of them for None), oldest first."""
+    if count is None:
+        return _read(path)
+    with _open_regular(path) as fh:
+        size = fh.seek(0, os.SEEK_END)
+        lines = []
+        for line in _lines_backwards(fh, size):
+            lines.append(line)
+            if len(lines) >= count:
+                break
+    items: List[Item] = []
+    for k, raw in enumerate(reversed(lines), 1):
+        entry = _parse_line(raw)
+        items.append(entry if isinstance(entry, dict) else _Damaged(k, entry))
+    return items
+
+
 def status(check: bool = False, replay_last: Optional[int] = _STATUS_REPLAY_LAST,
            replay_seconds: Optional[float] = _STATUS_REPLAY_SECONDS) -> Dict[str, Any]:
     """Whether calls are being recorded, where, and the head digest to quote.
@@ -1425,9 +1516,15 @@ def status(check: bool = False, replay_last: Optional[int] = _STATUS_REPLAY_LAST
                        "FILE`), or call riskpy.audit.start(path) in Python. Every calculator call is then recorded "
                        "in full and hash-chained."}
     try:
-        # A file ledger that has not been written yet is an empty ledger, not a damaged one.
-        items = [] if ledger.path is not None and not os.path.exists(ledger.path) else _read(ledger)
-        chain, _ = _verify(items)
+        if ledger.path is None:
+            items = _read(ledger)
+            chain, _ = _verify(items)
+        elif not os.path.exists(ledger.path):
+            # A file ledger that has not been written yet is an empty ledger, not a damaged one.
+            items, chain = [], ChainReport(True, 0, GENESIS)
+        else:
+            chain = _verify_incrementally(ledger)
+            items = _last_items(ledger.path, replay_last) if check else []
     except Exception as exc:  # noqa: BLE001 - the status must answer, whatever the file holds
         code = getattr(exc, "code", "RP505")
         return {"recording": True, "file": ledger.path, "entries": None, "head": None, "chain_ok": False,
@@ -1449,6 +1546,7 @@ def status(check: bool = False, replay_last: Optional[int] = _STATUS_REPLAY_LAST
         first = 0 if replay_last is None else max(0, n - replay_last)
         outcome = _replay_items(items, chain, 1e-9, 1e-12, positions=range(n - 1, first - 1, -1),
                                 seconds=replay_seconds)
+        n = outcome.entries = chain.entries          # replayed: the most recent `replay_last` of them
         out["replay"] = outcome.to_dict()
         if (outcome.replayed or 0) < n:
             out["how"] += (f" The check replayed the most recent {outcome.replayed} of {n} entries (riskpy_audit "

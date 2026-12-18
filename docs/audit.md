@@ -226,6 +226,18 @@ exit status 1, never a traceback: RP100 for an invalid `--head`, RP505 for a
 file it cannot read or an output file it cannot write, RP900 for anything
 unexpected.
 
+## Agent runs
+
+*New in 0.10.0.* `riskpy.agent` and `riskpy.swarm` ([Agents over your own AI API](agents-api.md))
+write their own entries next to the calculations: `agent:start`, `agent:model` (one per model
+reply: its text, tool calls, stop reason and token usage, redacted, and the SHA-256 of the
+request), `agent:refused` (a tool call refused before it ran), `agent:finish`, and for a swarm
+`agent:swarm` and `agent:swarm_finish`. They are chained like any entry, so `verify_chain`
+covers them. `replay` recomputes the calculations and counts these as `events`
+(`ReplayReport.events`; "N agent events" in the summary) rather than skipping them, since they
+are provenance, not calculations. `riskpy.agents.ScriptedProvider.from_ledger(path)` turns the
+recorded `agent:model` replies back into a model, to re-drive the run offline.
+
 ## Limits
 
 - **Seeds.** A simulation called with `seed=0` draws a fresh seed, so it is
@@ -256,6 +268,15 @@ unexpected.
 - **Not secret.** The ledger stores arguments and results in plain text.
 
 ## For an agent
+
+*Changed in 0.10.0:* `status()` (the `riskpy_audit` tool, the `riskpy://audit` resource) no longer
+reads and re-hashes the whole ledger on every call. It remembers how far it has verified (the
+file, the byte offset, the entry count and the head) and checks only lines appended since, after
+confirming the last verified line is still in place; a truncated or rewritten tail is verified
+again from the start. It streams the file, one line in memory at a time. `verify_chain` and
+`riskpy-audit verify` still read everything. A ledger path (or `RISKPY_AUDIT_FILE`) that is not a
+regular file — a FIFO, a device such as `/dev/zero`, a directory — is refused (RP505) instead of
+hanging or reading without end.
 
 The `riskpy_audit` tool returns the status, so an agent can end its answer with
 the evidence for it:

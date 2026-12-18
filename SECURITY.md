@@ -20,3 +20,14 @@ In scope: the library, its compiled core, the command-line tools (`riskpy-tools`
 Inputs from an agent through `riskpy.tools` / `riskpy-mcp` are treated as untrusted: a crash,
 hang or unbounded resource use reachable through them is a vulnerability. The library
 functions underneath trust their caller, as any numerical library does.
+
+`riskpy.agents` (0.10.0+) is in scope too. Model replies, tool-call arguments and provider
+responses are untrusted. These are vulnerabilities:
+- an API key reaching an error, `repr`, a log, the trace or the audit ledger;
+- a key sent to anything but the configured HTTPS (or loopback) endpoint;
+- a tool call off an agent's allowlist being run;
+- a budget cap being exceeded;
+- `agent()`, `swarm()` or `execute_tool_call()` crashing or hanging on model or provider input.
+
+A model following instructions it reads in tool results is a known limit of language models.
+RiskPY marks those results as data and escapes them, but cannot guarantee obedience.

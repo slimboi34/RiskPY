@@ -832,8 +832,10 @@ class ClaytonCopula(_Archimedean):
         if t < _CLAYTON_LOG_THETA:
             v = rng.gamma(1.0 / t, 1.0, size=n)[:, None]
             e = rng.exponential(1.0, size=(n, self.dim))
+            # exp(−log1p(E/V)/θ), not (1 + E/V)^(−1/θ): for θ below about 1e-16 the frailty is about
+            # 1/θ, 1 + E/V rounds to 1, and the power form returned u = 1 for every draw.
             with np.errstate(divide="ignore", invalid="ignore"):
-                return np.where(v > 0.0, (1.0 + e / np.where(v > 0.0, v, 1.0)) ** (-1.0 / t), 0.0)
+                return np.where(v > 0.0, np.exp(-np.log1p(e / np.where(v > 0.0, v, 1.0)) / t), 0.0)
         # A Gamma(1/θ) variate is about U^θ, which underflows to zero for large θ (about one row
         # in 10,000 at θ = 80), and a zero frailty sends the row to u = 0. Work with log V instead:
         # Gamma(α) = Gamma(1 + α)·U^(1/α), so log V = log G + θ·log U never underflows, and

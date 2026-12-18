@@ -41,6 +41,7 @@ failed call comes back as JSON instead of a traceback:
 | `RP3xx` | a numerical problem: no solution exists, or a solver cannot reach one |
 | `RP4xx` | a tool call that is wrong as a call (unknown tool or argument, wrong JSON type, over a limit), or one the client cancelled |
 | `RP5xx` | data that is malformed as a whole (a life table, a claims triangle, a curve, a matrix) |
+| `RP6xx` | an agent or swarm over a model provider: not configured, an insecure endpoint, a failed reply, a budget used up, output off its schema, a refusal |
 | `RP9xx` | something RiskPY did not expect — a bug worth reporting |
 
 The catalogue lives in `riskpy/errors.py`; a test checks that every code the package raises is in it
@@ -271,6 +272,14 @@ The client cancelled the call (MCP notifications/cancelled) before it finished. 
 A tool call runs in a worker thread, which cannot be interrupted mid-calculation, so a single
 calculator call finishes before its cancellation takes effect; new in 0.8.0.
 
+### RP409 — Tool not allowed {#rp409}
+
+A model asked to call a tool that is not on the agent's allowlist (riskpy.agent(tools=...), riskpy.execute_tool_call(tools=...)). The call was not run; the refusal is recorded in the audit ledger as an agent:refused entry.
+
+**Fix:** Use only the tools offered. To grant another tool, add it to the allowlist.
+
+New in 0.10.0.
+
 
 ## RP5xx — data
 
@@ -309,6 +318,59 @@ The command-line tools report it in one line instead of a traceback: `riskpy-con
 ledger is opened when the server starts, and the server exits if it cannot be), and
 `riskpy-tools call`, which warns on stderr when the call could not be recorded to the ledger
 named by `RISKPY_AUDIT_FILE`.
+
+
+## RP6xx — agents and model providers
+
+Raised or returned by `riskpy.agents` (`riskpy.agent`, `riskpy.swarm`, the providers); new in 0.10.0. An agent run does not raise for anything the model or provider does: the code is in `AgentResult.error`. See [Agents over your own AI API](agents-api.md).
+
+### RP601 — Model provider not configured {#rp601}
+
+No API key or no model for the provider asked for: ANTHROPIC_API_KEY, OPENAI_API_KEY (with RISKPY_OPENAI_MODEL) or OPENROUTER_API_KEY is unset, a model id is malformed, or the provider spec is unknown.
+
+**Fix:** Set the API key in the environment, or pass provider='anthropic' / 'openai:MODEL' / 'ollama:MODEL'. riskpy-doctor shows what the environment configures.
+
+### RP602 — Insecure provider endpoint {#rp602}
+
+A provider base URL would expose the API key: it is not https:// (plain http:// is allowed only for loopback, such as a local Ollama server), it carries credentials, a query or control characters, or it has no host.
+
+**Fix:** Use an https:// base URL (or http://127.0.0.1 for a local model) and pass the key as api_key or through the environment.
+
+### RP603 — Provider request failed {#rp603}
+
+The model provider could not be reached, answered with an HTTP error after retries, redirected (redirects are never followed, so the key cannot leak to another host), or did not answer in time.
+
+**Fix:** Read the HTTP status in the message: 401 is the key, 404 the model or URL, 429 rate limiting.
+
+### RP604 — Provider reply unusable {#rp604}
+
+The provider's reply was not the JSON expected, was larger or nested deeper than riskpy.agents.AGENT_LIMITS allow, or a scripted provider ran out of responses.
+
+**Fix:** Check base_url points at a Messages API (Anthropic) or Chat Completions API (OpenAI-compatible).
+
+### RP605 — Agent budget used up {#rp605}
+
+An agent or swarm reached a cap before finishing: max_turns, max_tool_calls, max_tokens, max_seconds, or a reply cut off at max_output_tokens. The run stopped; what it did is in the result and the audit ledger.
+
+**Fix:** Raise the cap named in the error (Budget(...) or the agent's max_* arguments), or narrow the task.
+
+### RP606 — Output does not match the schema {#rp606}
+
+The agent's answer did not match output_schema after the attempts allowed, or a swarm's reviewer did not approve the answer within the rounds allowed.
+
+**Fix:** Simplify the schema, describe the fields in the task, or allow more attempts or rounds.
+
+### RP607 — Model declined {#rp607}
+
+The model refused the request (a refusal stop reason or a content filter).
+
+**Fix:** Rephrase the task; nothing was computed after the refusal.
+
+### RP608 — Invalid agent configuration {#rp608}
+
+An agent or swarm was set up wrongly: no tool allowlist, a cap that is not a positive whole number, an output_schema that is not a small JSON Schema object, a bad name, or a fan_out swarm without tasks.
+
+**Fix:** Pass tools=[...] (least privilege), positive caps, and a JSON Schema dict for output_schema.
 
 
 ## RP9xx — internal

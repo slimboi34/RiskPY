@@ -62,6 +62,7 @@ nav:
   - Verification: verification.md
   - For AI agents:
       - Tools, MCP and the context pack: agents.md
+      - Agents over your own AI API: agents-api.md
       - Diagnostics: diagnostics.md
       - The audit ledger: audit.md
       - Error codes: errors.md

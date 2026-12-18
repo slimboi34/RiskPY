@@ -119,6 +119,7 @@ LIMITS: Dict[str, int] = {
     "integer": 2**31 - 1,             # any integer argument, in absolute value
     "depth": 32,                      # an object argument (arguments, scenarios): levels of nesting
     "meta_seconds": 20,               # scenario_table: seconds after which the remaining scenarios are not run
+    "result_numbers": 250_000,        # scenario_table: numbers in the reply (results, changes, relative changes)
 }
 # sensitivity and scenario_table run another calculator several times. All those runs together may
 # ask for no more work than one call of that calculator at its own limit (RP405), estimated before
@@ -497,7 +498,9 @@ def _record(name: Any, arguments: Any, started: float, error: Optional[dict], vi
     path = os.environ.get("RISKPY_TRACE_FILE")
     if path:
         try:
-            with open(path, "a", encoding="utf-8") as fh:
+            # A regular file only: a FIFO would block every call, a device would swallow the trace.
+            fd = _errors._open_fd_regular(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0))
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 # ASCII escapes, so a lone surrogate in an argument cannot fail the encode.
                 fh.write(json.dumps(entry) + "\n")
         except (OSError, ValueError):
@@ -1098,6 +1101,60 @@ def aggregate_loss(expected_frequency: float, severity_mean: float, severity_sd:
         "trials": n, "mean": mean, "std": std, "min": losses[0], "max": losses[-1], "var": var,
         "tvar_0.995": tvar, "severity_mu": mu, "severity_sigma": sigma,
     }
+
+
+@tool()
+def layer_loss(expected_frequency: float, severity_mean: float, severity_sd: float, attachment: float,
+               limit: float) -> dict:
+    """Expected annual loss to a per-claim excess-of-loss layer (limit xs attachment): Poisson claims, lognormal sizes.
+
+    expected_frequency: mean number of ground-up claims in a year
+    severity_mean: mean claim size on the money scale
+    severity_sd: standard deviation of claim size on the money scale
+    attachment: the layer's retention per claim (0 for a first-loss layer)
+    limit: the layer's width per claim, in money (a 5m xs 5m layer has limit 5e6, attachment 5e6)
+    """
+    from ._special import norm_cdf
+
+    for name, value in (("severity_mean", severity_mean), ("severity_sd", severity_sd), ("limit", limit)):
+        if value <= 0:
+            raise InputError(f"{name} must be > 0, got {value!r}", code="RP102", param=name)
+    if attachment < 0:
+        raise InputError(f"attachment must be >= 0, got {attachment!r}", code="RP102", param="attachment")
+    if expected_frequency < 0:
+        raise InputError(f"expected_frequency must be >= 0, got {expected_frequency!r}", code="RP102",
+                         param="expected_frequency")
+    sigma_sq = math.log1p((severity_sd / severity_mean) ** 2)
+    if sigma_sq == 0.0:
+        raise InputError("severity_sd / severity_mean is too small: the claim sizes would all equal severity_mean",
+                         code="RP102", param="severity_sd")
+    s = math.sqrt(sigma_sq)
+    mu = math.log(severity_mean) - 0.5 * sigma_sq
+    top = attachment + limit
+
+    def tail(d: float) -> "tuple[float, float]":
+        """(P(X > d), E[X; X > d] / mean) from the survival side, so high layers keep their digits."""
+        if d <= 0.0:
+            return 1.0, 1.0
+        z = (math.log(d) - mu) / s
+        return norm_cdf(-z), norm_cdf(s - z)
+
+    sa, ma = tail(attachment)
+    su, mu_ = tail(top)
+    # E[min(max(X − a, 0), l)] = ∫_a^{a+l} P(X > x) dx = mean·(Q(z_a − s) − Q(z_u − s)) − a·S(a) + u·S(u)
+    per_claim = severity_mean * (ma - mu_) - attachment * sa + top * su
+    per_claim = min(max(per_claim, 0.0), limit * sa)
+    expected = expected_frequency * per_claim
+    return _numbers({
+        "expected_layer_loss": expected,
+        "rate_on_line": expected / limit,
+        "claims_into_layer": expected_frequency * sa,
+        "claims_exhausting_layer": expected_frequency * su,
+        "mean_loss_per_claim_into_layer": per_claim / sa if sa > 0 else 0.0,
+        "share_of_ground_up_loss": per_claim / severity_mean,
+        "severity_mu": mu,
+        "severity_sigma": s,
+    })
 
 
 def _triangle(data: List[List[Optional[float]]]):
@@ -1938,6 +1995,9 @@ def sensitivity(tool: str, arguments: dict, parameter: str, bump: Optional[float
             raise InputError("the bump must be positive" + (" (a relative bump of a zero value is zero)"
                                                               if relative else f", got {bump!r}"),
                              code="RP102", param="bump")
+        if not math.isfinite(h):
+            raise InputError(f"a relative bump of {bump!r} times {parameter} = {x!r} overflows double precision",
+                             code="RP405", param="bump", hint="Use a relative bump such as 0.01 (1%).")
         if whole:
             if float(h) != round(h):
                 raise InputError(f"{parameter!r} is a whole number, so the bump must be one too (got {h!r})",
@@ -2060,6 +2120,15 @@ def scenario_table(tool: str, arguments: dict, scenarios: dict) -> dict:
     _checkpoint()
     base_result = _run_inner(t, base_args)
     base = _numeric_leaves(base_result)
+    # Each scenario echoes its result plus a change and a relative change per number: a result of
+    # n numbers costs about 3n per scenario. Refused before the scenarios run, so a small request
+    # cannot ask for a reply (and a ledger entry) thousands of times its own size.
+    projected = (len(base) + 1) * (1 + 3 * len(scenarios))
+    if projected > LIMITS["result_numbers"]:
+        raise InputError(f"{t.name} returns {len(base)} numbers, so {len(scenarios)} scenarios would return about "
+                         f"{projected:,}; one call may return at most {LIMITS['result_numbers']:,}", code="RP405",
+                         param="scenarios", hint="Use fewer scenarios, or ask the calculator for fewer outputs (a "
+                                                 "shorter list of points), and split the rest over several calls.")
     table: Dict[str, dict] = {}
     failed = 0
     labels = list(scenarios)
@@ -2136,6 +2205,13 @@ _EXPLAIN: Dict[str, Dict[str, Any]] = {
                    "μ = ln(mean) − σ²/2",
         "conventions": ["severity mean and sd on the money scale (the tool converts)", "seed 0 is a fresh seed",
                         "var keys are levels; tvar_0.995 is the expected shortfall at 99.5% (VaR + mean excess over VaR / 0.005)"],
+    },
+    "layer_loss": {
+        "formula": "E[layer] = λ·∫_a^{a+l} P(X > x) dx = λ·[mean·(Q(z_a − σ) − Q(z_u − σ)) − a·S(a) + u·S(u)], "
+                   "z_d = (ln d − μ)/σ, u = a + l, X ~ LogNormal(μ, σ) from the severity mean and sd",
+        "conventions": ["per-claim (per-risk) layer, not aggregate: each claim pays min(max(X − a, 0), l)",
+                        "severity mean and sd on the money scale (the tool converts)", "closed form, no simulation; "
+                        "rate_on_line = expected_layer_loss / limit (a pure premium, no loadings)"],
     },
     "life_annuity_due": {
         "formula": "ä_x = Σ_k v^k · kp_x, v = 1/(1 + i)",
@@ -2266,9 +2342,10 @@ def _read_trace_file(path: str, limit: Optional[int]) -> List[dict]:
     that are not UTF-8, or be a directory; none of that may turn ``riskpy-tools trace`` into a
     traceback.
     """
-    entries = []
+    entries: "collections.deque[dict]" = collections.deque(maxlen=limit or None)
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
+        fd = _errors._open_fd_regular(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 try:
                     entry = json.loads(line)
@@ -2278,7 +2355,7 @@ def _read_trace_file(path: str, limit: Optional[int]) -> List[dict]:
                     entries.append(entry)
     except OSError:
         return []
-    return entries[-limit:] if limit else entries
+    return list(entries)
 
 
 def _non_negative_int(text: str) -> int:

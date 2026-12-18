@@ -23,6 +23,8 @@ only when you touch it:
 :mod:`riskpy.credit` credit risk — Merton, hazard rates, CDS, Basel, portfolios
 :mod:`riskpy.capital` economic capital — copulas, aggregation, Euler allocation
 :mod:`riskpy.audit`  the audit ledger — record tool calls, verify, replay, report
+:mod:`riskpy.agents` secure agents and swarms over your own AI API (Anthropic,
+                     OpenAI-compatible, local Ollama), and the tool-call executor
 :mod:`riskpy.verify` the verification suite — every identity, checked
 ===================  =========================================================
 
@@ -98,7 +100,13 @@ __all__ = [
     "context",
     "errors",
     "diagnostics",
+    "agents",
     "doctor",
+    # Agents over your own AI API (riskpy.agents), lazily imported.
+    "tool_schemas",
+    "execute_tool_call",
+    "agent",
+    "swarm",
     "__version__",
 ]
 
@@ -121,7 +129,11 @@ _LAZY_SUBMODULES = {
     "context",
     "errors",
     "diagnostics",
+    "agents",
 }
+
+# Functions of riskpy.agents offered at the top level: riskpy.agent(...), riskpy.swarm(...).
+_AGENT_FUNCTIONS = {"tool_schemas", "execute_tool_call", "agent", "swarm"}
 
 
 def doctor() -> dict:
@@ -139,6 +151,8 @@ def __getattr__(name: str) -> Any:
     """Lazy-load optional submodules and the Tkinter GUI."""
     if name in _LAZY_SUBMODULES:
         return importlib.import_module(f".{name}", __name__)
+    if name in _AGENT_FUNCTIONS:
+        return getattr(importlib.import_module(".agents", __name__), name)
 
     if name == "UnderwritingApp":
         try:
