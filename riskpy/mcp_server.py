@@ -312,7 +312,9 @@ def _unparsable_reply(exc: BaseException) -> Any:
     raw = first.get("input")
     if isinstance(raw, (str, bytes, bytearray)):
         try:
-            message = json.loads(raw)
+            # Only id and method are needed: an integer too long for Python's int parser (4,300+
+            # digits, which the SDK's parser also refuses) must not leave the request unanswered.
+            message = json.loads(raw, parse_int=lambda digits: int(digits) if len(digits) < 4000 else 0)
         except (ValueError, RecursionError):
             return None
         code, what = -32700, "Parse error"
@@ -330,7 +332,8 @@ def _unparsable_reply(exc: BaseException) -> Any:
     detail = str(first.get("msg") or "invalid message")[:200]
     return JSONRPCError(jsonrpc="2.0", id=request_id, error=ErrorData(
         code=code, message=f"{what}: the server's JSON-RPC parser rejected the request ({detail}). It does not accept "
-                           "lone UTF-16 surrogate escapes such as \\ud800, or nesting deeper than about 200 levels."))
+                           "lone UTF-16 surrogate escapes such as \\ud800, nesting deeper than about 200 levels, or "
+                           "integers of thousands of digits."))
 
 
 class _AnsweringReadStream:
@@ -382,6 +385,20 @@ class _AnsweringReadStream:
         await self.aclose()
 
 
+# How many tool calls the server runs at once (RISKPY_MCP_CONCURRENCY, default 2). Each call is
+# bounded by tools.LIMITS (a capital_allocation at its limit takes about 2 s and 250 MB), so
+# without this an agent's parallel calls could multiply that by the SDK's 40 worker threads.
+def _concurrency() -> int:
+    try:
+        value = int(os.environ.get("RISKPY_MCP_CONCURRENCY", "2"))
+    except ValueError:
+        return 2
+    return min(max(value, 1), 16)
+
+
+_CALL_SLOTS = threading.BoundedSemaphore(_concurrency())
+
+
 def build_server():
     """An MCP server whose tool calls run through :func:`riskpy.tools.call`."""
     try:
@@ -414,7 +431,9 @@ def build_server():
             cancel = threading.Event()
 
             def run() -> Any:
-                with tools._cancellable(cancel):
+                # Held inside the worker thread, so a call the client abandoned still holds its slot
+                # until it really finishes: LIMITS bound one call, this bounds how many run at once.
+                with _CALL_SLOTS, tools._cancellable(cancel):
                     return tools.call(name, arguments, errors="return", via="mcp")
 
             try:
@@ -470,8 +489,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         # A ledger that cannot be written records nothing and says nothing (it must never break a
         # calculation), so find out now, before the client starts relying on it.
         try:
-            with open(ledger, "a", encoding="utf-8"):
-                pass
+            from .errors import _open_fd_regular
+
+            os.close(_open_fd_regular(ledger, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)))
         except OSError as exc:
             from .errors import _output_failed
 

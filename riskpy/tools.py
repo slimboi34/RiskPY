@@ -119,6 +119,7 @@ LIMITS: Dict[str, int] = {
     "integer": 2**31 - 1,             # any integer argument, in absolute value
     "depth": 32,                      # an object argument (arguments, scenarios): levels of nesting
     "meta_seconds": 20,               # scenario_table: seconds after which the remaining scenarios are not run
+    "result_numbers": 250_000,        # scenario_table: numbers in the reply (results, changes, relative changes)
 }
 # sensitivity and scenario_table run another calculator several times. All those runs together may
 # ask for no more work than one call of that calculator at its own limit (RP405), estimated before
@@ -497,7 +498,9 @@ def _record(name: Any, arguments: Any, started: float, error: Optional[dict], vi
     path = os.environ.get("RISKPY_TRACE_FILE")
     if path:
         try:
-            with open(path, "a", encoding="utf-8") as fh:
+            # A regular file only: a FIFO would block every call, a device would swallow the trace.
+            fd = _errors._open_fd_regular(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0))
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 # ASCII escapes, so a lone surrogate in an argument cannot fail the encode.
                 fh.write(json.dumps(entry) + "\n")
         except (OSError, ValueError):
@@ -1992,6 +1995,9 @@ def sensitivity(tool: str, arguments: dict, parameter: str, bump: Optional[float
             raise InputError("the bump must be positive" + (" (a relative bump of a zero value is zero)"
                                                               if relative else f", got {bump!r}"),
                              code="RP102", param="bump")
+        if not math.isfinite(h):
+            raise InputError(f"a relative bump of {bump!r} times {parameter} = {x!r} overflows double precision",
+                             code="RP405", param="bump", hint="Use a relative bump such as 0.01 (1%).")
         if whole:
             if float(h) != round(h):
                 raise InputError(f"{parameter!r} is a whole number, so the bump must be one too (got {h!r})",
@@ -2114,6 +2120,15 @@ def scenario_table(tool: str, arguments: dict, scenarios: dict) -> dict:
     _checkpoint()
     base_result = _run_inner(t, base_args)
     base = _numeric_leaves(base_result)
+    # Each scenario echoes its result plus a change and a relative change per number: a result of
+    # n numbers costs about 3n per scenario. Refused before the scenarios run, so a small request
+    # cannot ask for a reply (and a ledger entry) thousands of times its own size.
+    projected = (len(base) + 1) * (1 + 3 * len(scenarios))
+    if projected > LIMITS["result_numbers"]:
+        raise InputError(f"{t.name} returns {len(base)} numbers, so {len(scenarios)} scenarios would return about "
+                         f"{projected:,}; one call may return at most {LIMITS['result_numbers']:,}", code="RP405",
+                         param="scenarios", hint="Use fewer scenarios, or ask the calculator for fewer outputs (a "
+                                                 "shorter list of points), and split the rest over several calls.")
     table: Dict[str, dict] = {}
     failed = 0
     labels = list(scenarios)
@@ -2327,9 +2342,10 @@ def _read_trace_file(path: str, limit: Optional[int]) -> List[dict]:
     that are not UTF-8, or be a directory; none of that may turn ``riskpy-tools trace`` into a
     traceback.
     """
-    entries = []
+    entries: "collections.deque[dict]" = collections.deque(maxlen=limit or None)
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
+        fd = _errors._open_fd_regular(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 try:
                     entry = json.loads(line)
@@ -2339,7 +2355,7 @@ def _read_trace_file(path: str, limit: Optional[int]) -> List[dict]:
                     entries.append(entry)
     except OSError:
         return []
-    return entries[-limit:] if limit else entries
+    return list(entries)
 
 
 def _non_negative_int(text: str) -> int:

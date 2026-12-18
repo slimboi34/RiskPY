@@ -680,6 +680,7 @@ def test_limits_are_the_documented_values():
         "trials": 1_000_000, "simulated_claims": 100_000_000, "periods": 100_000, "triangle": 300,
         "list": 1_000, "matrix": 100, "capital_cells": 5_000_000, "scenarios": 100, "string": 200,
         "integer": 2 ** 31 - 1, "depth": 32, "meta_seconds": 20,
+        "result_numbers": 250_000,
     }
 
 

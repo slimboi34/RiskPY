@@ -9,6 +9,9 @@ JSON — and lets it look at what has been happening ([Diagnostics](diagnostics.
 Since 0.7.0 it can drive any calculator through a stress test with one call, the MCP server
 offers resources and prompts as well as tools, and every call can be recorded to a
 tamper-evident ledger ([The audit ledger](audit.md)).
+Since 0.10.0 RiskPY can also run the agent: `riskpy.agent(...)` and `riskpy.swarm(...)` over your own
+Anthropic, OpenAI-compatible or local model, or hand your own client the tool definitions and a
+safe executor ([Agents over your own AI API](agents-api.md)).
 
 ```bash
 pip install open-riskpy              # the core: most tools run with no dependencies
@@ -50,6 +53,7 @@ tools.call("black_scholes", {"S": 100, "K": 100, "T": 1, "r": 5, "sigma": 0.2}, 
 | `annuity_certain`, `life_annuity_due`, `life_insurance`, `net_premium_reserve` | life contingencies on the AMLCR standard table |
 | `term_insurance`, `endowment_insurance`, `temporary_annuity_due`, `life_premium` | n-year contracts and net premiums — *new in 0.5.0* |
 | `aggregate_loss` | a year of claims simulated by the compiled core: Poisson frequency, lognormal severity, VaR and TVaR out |
+| `layer_loss` | expected annual loss to a per-claim excess-of-loss layer (limit xs attachment), rate on line, claims into and through the layer: Poisson frequency, lognormal severity, closed form — *new in 0.10.0* |
 | `chain_ladder`, `mack_chain_ladder`, `bornhuetter_ferguson` | claims triangles (need NumPy; BF new in 0.5.0) |
 | `capital_aggregate`, `capital_allocation` | diversified capital from standalone figures and a correlation matrix; simulated lines joined by a copula with TVaR or VaR allocated to them ([Economic capital](capital.md); allocation needs NumPy) — *new in 0.7.0* |
 | `copula_dependence`, `nearest_correlation` | what a copula implies (Kendall's tau, tail dependence, joint exceedance); repair a correlation matrix that is not positive semi-definite (NumPy) — *new in 0.7.0* |
@@ -141,6 +145,10 @@ simulation are refused before anything runs (RP405), with a message naming the l
 `verify` cannot be driven. A scenario table still running after `LIMITS["meta_seconds"]` (20 s)
 returns the scenarios it finished and lists the rest under `not_run`, each with RP405. Over MCP, a
 client that cancels the request stops the work at the next gap between runs (RP408 in the trace).
+*Since 0.10.0* a scenario table whose reply would hold more than `LIMITS["result_numbers"]`
+(250,000) numbers — the result plus a change and a relative change per output, per scenario — is
+refused (RP405) after the base run, before the scenarios run. The MCP server runs at most
+`RISKPY_MCP_CONCURRENCY` (default 2) tool calls at once; further calls wait their turn.
 
 For a simulation (`aggregate_loss`, `capital_allocation`) the default bump is 1% of the value —
 1% of its distance to 0 or 1 for a confidence level — rather than the 0.0001 × max(1, |value|) a

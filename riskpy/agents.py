@@ -519,6 +519,13 @@ def execute_tool_call(call: Any, *, tools: Any = None, result_chars: Optional[in
     if size > AGENT_LIMITS["arguments_chars"] or _nested_deeper(arguments, AGENT_LIMITS["json_depth"]):
         return _refuse_and_record(parsed, "RP405", f"the arguments for {name} are too large or nested too deeply",
                                   "Send plain arguments: numbers, strings, short lists.", "arguments", limit)
+    if name in _tool_registry()._META_TOOLS:
+        # sensitivity and scenario_table run another calculator: that one must be allowed too, or
+        # an allowed meta-tool would be a way round the allowlist.
+        inner = arguments.get("tool")
+        if isinstance(inner, str) and inner not in permitted:
+            return _refuse_and_record(parsed, "RP409", f"{name} may drive only allowed tools; {inner[:80]!r} is not "
+                                      "one of them", f"Use one of: {', '.join(permitted[:20])}.", "tool", limit)
     arguments = _redact_value(arguments)
     out = _tool_registry().call(name, arguments, errors="return", via=str(via)[:40])
     if isinstance(out, dict) and set(out) == {"error"}:

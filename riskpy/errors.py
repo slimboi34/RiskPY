@@ -44,10 +44,12 @@ A code is never reused for a different meaning; a retired code stays in the cata
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import pickle
 import re
+import stat
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -539,6 +541,22 @@ def _closed_pipe(exc: BaseException) -> bool:
     import errno
 
     return os.name == "nt" and isinstance(exc, OSError) and exc.errno == errno.EINVAL
+
+
+def _open_fd_regular(path: str, flags: int, mode: int = 0o666) -> int:
+    """os.open, refusing anything but a regular file: a FIFO would block the call forever and a
+    device such as /dev/zero would feed a reader without end. O_NONBLOCK makes opening a FIFO
+    return at once (or fail, for a writer with no reader), so the check below can run."""
+    fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0), mode)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        if getattr(os, "O_NONBLOCK", 0) and hasattr(os, "set_blocking"):
+            os.set_blocking(fd, True)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def _quote_path(path: Any) -> str:
