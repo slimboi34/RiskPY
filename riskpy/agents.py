@@ -752,9 +752,11 @@ def _is_loopback(host: str) -> bool:
     if host == "localhost":         # not *.localhost: many resolvers send those names to DNS
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        ip = ipaddress.ip_address(host)
     except ValueError:
         return False
+    mapped = getattr(ip, "ipv4_mapped", None)       # ::ffff:127.0.0.1, judged the same on every Python
+    return (mapped or ip).is_loopback
 
 
 def _check_url(url: Any, what: str = "base_url") -> str:
@@ -774,6 +776,15 @@ def _check_url(url: Any, what: str = "base_url") -> str:
         raise InsecureEndpointError(f"{what} carries credentials in the URL; pass the key as api_key (or the "
                                     "environment variable) instead", code="RP602", param=what)
     host = hostname or ""
+    if "[" in parts.netloc or "]" in parts.netloc:
+        # Brackets are for IPv6 literals only. Python 3.10's urlsplit accepts "[127.0.0.1]" (3.11+
+        # refuses it), so check here for one answer on every version.
+        try:
+            if ipaddress.ip_address(host).version != 6:
+                raise ValueError(host)
+        except ValueError:
+            raise InsecureEndpointError(f"{what} has a bracketed host that is not an IPv6 address", code="RP602",
+                                        param=what) from None
     if not host:
         raise InsecureEndpointError(f"{what} has no host", code="RP602", param=what)
     if parts.scheme == "https":
