@@ -1767,7 +1767,8 @@ def _data_block(label: str, value: Any) -> str:
 
 
 def swarm(job: str, *, shape: str = "fan_out", tools: Any, provider: Any = None, tasks: Optional[Mapping[str, str]] = None,
-          workers: int = 3, output_schema: Optional[dict] = None, reduce: bool = True, rounds: int = 2,
+          workers: int = 3, output_schema: Optional[dict] = None, reducer_schema: Optional[dict] = None,
+          reduce: bool = True, rounds: int = 2,
           system: Optional[str] = None, budget: Optional[Budget] = None, worker_turns: int = 8,
           worker_tool_calls: int = 16, parallel: Union[bool, int] = True, audit: Any = None,
           note: Optional[str] = None, result_chars: Optional[int] = None) -> SwarmResult:
@@ -1784,8 +1785,8 @@ def swarm(job: str, *, shape: str = "fan_out", tools: Any, provider: Any = None,
     provider: one provider for all, or a list used round-robin across workers (mixing models
         makes a vote more independent)
     tasks: for fan_out, ``{label: task}``; each worker sees the job plus its own task
-    output_schema: the schema for each worker's answer (vote, review, fan_out's workers) and
-        for the reducer's
+    output_schema: the schema for each worker's answer (vote, review, fan_out's workers)
+    reducer_schema: the schema for the fan_out reducer's answer (default: output_schema)
     budget: the one :class:`Budget` all agents charge (default: 40 turns, 120 tool calls,
         1,000,000 tokens, 600 s); worker_turns / worker_tool_calls cap each agent
     parallel: run workers concurrently (True = up to 4 threads, or a number); the ledger and
@@ -1810,6 +1811,8 @@ def swarm(job: str, *, shape: str = "fan_out", tools: Any, provider: Any = None,
         raise AgentError("provider list is empty", code="RP608", param="provider")
     if output_schema is not None:
         _check_schema(output_schema)
+    if reducer_schema is not None:
+        _check_schema(reducer_schema)
     b = budget if budget is not None else Budget(max_turns=40, max_tool_calls=120, max_tokens=1_000_000,
                                                  max_seconds=600.0)
     if not isinstance(b, Budget):
@@ -1873,7 +1876,8 @@ def swarm(job: str, *, shape: str = "fan_out", tools: Any, provider: Any = None,
                         "you need (for example an aggregate across the parts); do not invent numbers."
                         + (f" These parts did not finish and are missing: {', '.join(missing)}." if missing else "")
                         + "\n\n" + _data_block("worker_outputs", usable))
-                out.reducer = run("reducer", text, "reducer", len(jobs), output_schema)
+                out.reducer = run("reducer", text, "reducer", len(jobs),
+                                  reducer_schema if reducer_schema is not None else output_schema)
                 out.output, out.ok = out.reducer.output, out.reducer.ok
                 if not out.reducer.ok:
                     out.error = out.reducer.error

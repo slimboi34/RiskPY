@@ -1100,6 +1100,60 @@ def aggregate_loss(expected_frequency: float, severity_mean: float, severity_sd:
     }
 
 
+@tool()
+def layer_loss(expected_frequency: float, severity_mean: float, severity_sd: float, attachment: float,
+               limit: float) -> dict:
+    """Expected annual loss to a per-claim excess-of-loss layer (limit xs attachment): Poisson claims, lognormal sizes.
+
+    expected_frequency: mean number of ground-up claims in a year
+    severity_mean: mean claim size on the money scale
+    severity_sd: standard deviation of claim size on the money scale
+    attachment: the layer's retention per claim (0 for a first-loss layer)
+    limit: the layer's width per claim, in money (a 5m xs 5m layer has limit 5e6, attachment 5e6)
+    """
+    from ._special import norm_cdf
+
+    for name, value in (("severity_mean", severity_mean), ("severity_sd", severity_sd), ("limit", limit)):
+        if value <= 0:
+            raise InputError(f"{name} must be > 0, got {value!r}", code="RP102", param=name)
+    if attachment < 0:
+        raise InputError(f"attachment must be >= 0, got {attachment!r}", code="RP102", param="attachment")
+    if expected_frequency < 0:
+        raise InputError(f"expected_frequency must be >= 0, got {expected_frequency!r}", code="RP102",
+                         param="expected_frequency")
+    sigma_sq = math.log1p((severity_sd / severity_mean) ** 2)
+    if sigma_sq == 0.0:
+        raise InputError("severity_sd / severity_mean is too small: the claim sizes would all equal severity_mean",
+                         code="RP102", param="severity_sd")
+    s = math.sqrt(sigma_sq)
+    mu = math.log(severity_mean) - 0.5 * sigma_sq
+    top = attachment + limit
+
+    def tail(d: float) -> "tuple[float, float]":
+        """(P(X > d), E[X; X > d] / mean) from the survival side, so high layers keep their digits."""
+        if d <= 0.0:
+            return 1.0, 1.0
+        z = (math.log(d) - mu) / s
+        return norm_cdf(-z), norm_cdf(s - z)
+
+    sa, ma = tail(attachment)
+    su, mu_ = tail(top)
+    # E[min(max(X − a, 0), l)] = ∫_a^{a+l} P(X > x) dx = mean·(Q(z_a − s) − Q(z_u − s)) − a·S(a) + u·S(u)
+    per_claim = severity_mean * (ma - mu_) - attachment * sa + top * su
+    per_claim = min(max(per_claim, 0.0), limit * sa)
+    expected = expected_frequency * per_claim
+    return _numbers({
+        "expected_layer_loss": expected,
+        "rate_on_line": expected / limit,
+        "claims_into_layer": expected_frequency * sa,
+        "claims_exhausting_layer": expected_frequency * su,
+        "mean_loss_per_claim_into_layer": per_claim / sa if sa > 0 else 0.0,
+        "share_of_ground_up_loss": per_claim / severity_mean,
+        "severity_mu": mu,
+        "severity_sigma": s,
+    })
+
+
 def _triangle(data: List[List[Optional[float]]]):
     from . import reserving
 
@@ -2136,6 +2190,13 @@ _EXPLAIN: Dict[str, Dict[str, Any]] = {
                    "μ = ln(mean) − σ²/2",
         "conventions": ["severity mean and sd on the money scale (the tool converts)", "seed 0 is a fresh seed",
                         "var keys are levels; tvar_0.995 is the expected shortfall at 99.5% (VaR + mean excess over VaR / 0.005)"],
+    },
+    "layer_loss": {
+        "formula": "E[layer] = λ·∫_a^{a+l} P(X > x) dx = λ·[mean·(Q(z_a − σ) − Q(z_u − σ)) − a·S(a) + u·S(u)], "
+                   "z_d = (ln d − μ)/σ, u = a + l, X ~ LogNormal(μ, σ) from the severity mean and sd",
+        "conventions": ["per-claim (per-risk) layer, not aggregate: each claim pays min(max(X − a, 0), l)",
+                        "severity mean and sd on the money scale (the tool converts)", "closed form, no simulation; "
+                        "rate_on_line = expected_layer_loss / limit (a pure premium, no loadings)"],
     },
     "life_annuity_due": {
         "formula": "ä_x = Σ_k v^k · kp_x, v = 1/(1 + i)",

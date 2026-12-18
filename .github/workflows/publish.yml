@@ -292,6 +292,28 @@ jobs:
           python -m pip install --upgrade twine
           twine check --strict dist/*
 
+      # Only the package and the Rust crates may ship: an allowlist of top-level entries, so a
+      # stray local folder or file in the checkout can never reach PyPI.
+      - name: Contents allowlist
+        shell: python
+        run: |
+          import pathlib, sys, tarfile, zipfile
+          bad = []
+          for path in pathlib.Path("dist").iterdir():
+              if path.name.endswith(".tar.gz"):
+                  with tarfile.open(path) as tf:
+                      names = [n.split("/", 1)[1] for n in tf.getnames() if "/" in n]
+                  allowed = ("riskpy/", "rust/", "README.md", "LICENSE", "pyproject.toml", "PKG-INFO")
+              elif path.suffix == ".whl":
+                  with zipfile.ZipFile(path) as zf:
+                      names = zf.namelist()
+                  allowed = ("riskpy/", "open_riskpy-")
+              else:
+                  continue
+              bad += [f"{path.name}: {n}" for n in names if n and not n.startswith(allowed)]
+          print("\n".join(bad) or "contents allowlist: ok")
+          sys.exit(1 if bad else 0)
+
   # ---------------------------------------------------------------------------
   publish:
     name: Upload to PyPI

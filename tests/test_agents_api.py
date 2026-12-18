@@ -728,3 +728,60 @@ def test_redaction_patterns():
                           "but not the bearer responsibilities of risk-adjusted capital")
     assert "sk-ant" not in text and "sk-proj" not in text and "abc123" not in text
     assert "bearer responsibilities" in text and "risk-adjusted" in text
+
+
+# ---------------------------------------------------------------------------
+# layer_loss (new calculator, closed form) and the examples
+
+
+LAYER_CASES = [  # (frequency, severity mean, sd, attachment, limit) -> expected layer loss, mpmath quad at 40 digits
+    ((3, 2e6, 4e6, 5e6, 5e6), 755981.6891169344),
+    ((140, 18000, 42000, 0, 250000), 2409903.997932684),
+    ((0.5, 1e5, 3e5, 5e7, 5e7), 5.093340628127511),
+    ((10, 1e4, 5e3, 1e5, 1e5), 0.015139766808195365),
+]
+
+
+@pytest.mark.parametrize("args, expected", LAYER_CASES)
+def test_layer_loss_matches_numerical_integration(args, expected):
+    names = ["expected_frequency", "severity_mean", "severity_sd", "attachment", "limit"]
+    out = riskpy.tools.call("layer_loss", dict(zip(names, args)))
+    assert out["expected_layer_loss"] == pytest.approx(expected, rel=1e-12)
+    assert out["rate_on_line"] == pytest.approx(expected / args[4], rel=1e-12)
+    assert 0 <= out["claims_exhausting_layer"] <= out["claims_into_layer"] <= args[0]
+
+
+def test_layer_loss_unlimited_first_loss_layer_is_the_mean():
+    out = riskpy.tools.call("layer_loss", {"expected_frequency": 2, "severity_mean": 1e6, "severity_sd": 1e6,
+                                           "attachment": 0, "limit": 1e15})
+    assert out["expected_layer_loss"] == pytest.approx(2e6, rel=1e-12) and out["share_of_ground_up_loss"] == 1.0
+
+
+@pytest.mark.parametrize("bad, code", [({"limit": 0}, "RP102"), ({"attachment": -1}, "RP102"),
+                                       ({"severity_sd": 0}, "RP102"), ({"expected_frequency": -1}, "RP102"),
+                                       ({"limit": float("inf")}, "RP101"), ({"severity_sd": 1e-200}, "RP102")])
+def test_layer_loss_refusals(bad, code):
+    args = {"expected_frequency": 1, "severity_mean": 1e5, "severity_sd": 1e5, "attachment": 1e5, "limit": 1e5, **bad}
+    assert riskpy.tools.call("layer_loss", args, errors="return")["error"]["code"] == code
+
+
+def test_swarm_reducer_schema():
+    fake = ScriptedProvider({"a": [_call("submit_result", {"loss": 1.0})],
+                             "reducer": [_call("submit_result", {"total": 1.0})]})
+    res = riskpy.swarm("job", tools=["expected_loss"], provider=fake, tasks={"a": "x"}, output_schema=SCHEMA,
+                       reducer_schema={"type": "object", "properties": {"total": {"type": "number"}},
+                                       "required": ["total"]})
+    assert res.ok and res.output == {"total": 1.0}
+
+
+@pytest.mark.parametrize("script", ["agent_price_layer.py", "swarm_stress_portfolio.py"])
+def test_examples_run_offline(script, tmp_path):
+    import pathlib
+    import subprocess
+    import sys
+
+    path = pathlib.Path(__file__).resolve().parents[1] / "examples" / script
+    done = subprocess.run([sys.executable, str(path), "--offline"], cwd=tmp_path, capture_output=True, text=True,
+                          encoding="utf-8", timeout=300)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "0 drifted" in done.stdout
