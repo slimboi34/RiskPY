@@ -62,7 +62,7 @@ fn print_stderr(line: &str) {
 // Field, ExcelExporter, RiskEngine
 
 /// A named, labelled input field of a rating engine.
-#[pyclass(module = "riskpy.cpp_underwriter", name = "Field", subclass, weakref, skip_from_py_object)]
+#[pyclass(module = "riskpy.cpp_underwriter", name = "Field", subclass, weakref)]
 #[derive(Clone)]
 pub struct Field {
     name: Vec<u8>,

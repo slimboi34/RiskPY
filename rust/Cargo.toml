@@ -6,7 +6,7 @@ members = ["core", "python"]
 resolver = "3"
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 license = "MIT"
 # zip 9 needs 1.89; nothing in RiskPY's own code needs anything newer.
@@ -25,9 +25,9 @@ libm = "0.2.16"
 getrandom = "0.4.3"
 # The .xlsx container. Deflate through flate2's pure-Rust zlib-rs backend; none of
 # zip's other codecs, encryption or time features.
-zip = { version = "9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # abi3-py310: one wheel per platform for CPython 3.10 and later.
-pyo3 = { version = "0.29.3", features = ["abi3-py310"] }
+pyo3 = { version = "0.30.1", features = ["abi3-py310"] }
 
 [profile.release]
 opt-level = 3

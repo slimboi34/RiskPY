@@ -17,11 +17,11 @@ riskpy-doctor --json     # {"ok", "version", "summary", "checks": [{id, status, 
 ```
 
 ```text
-riskpy-doctor — RiskPY 0.9.0
+riskpy-doctor — RiskPY 0.10.0
 
   ok    python            Python 3.12.13 (CPython) at /…/bin/python
-  ok    riskpy_version    open-riskpy 0.9.0 (riskpy at /…/site-packages/riskpy)
-  ok    core_import       compiled core loaded from /…/riskpy/cpp_underwriter.abi3.so (version 0.9.0)
+  ok    riskpy_version    open-riskpy 0.10.0 (riskpy at /…/site-packages/riskpy)
+  ok    core_import       compiled core loaded from /…/riskpy/cpp_underwriter.abi3.so (version 0.10.0)
   ok    core_compute      the core simulates correctly (Poisson mean 2.9840 ≈ 3)
   ok    core_hardening    the core refuses non-finite parameters (0.4.1+ build)
   ok    extra_numpy       numpy 2.5.3
