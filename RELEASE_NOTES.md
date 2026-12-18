@@ -1,3 +1,246 @@
+# RiskPY v0.10.0 — Release Notes
+
+**Release date:** 2026-12-18  
+**Type:** Minor release — secure agents and swarms over your own AI API, a `layer_loss` tool, and a security refresh. New API, new refusals and new error codes; no calculator results change except the Clayton sampler at θ below about 1e-12, which was wrong  
+**Install:** `pip install -U open-riskpy`
+
+---
+
+## TL;DR
+
+- **Agents on your own key.** `riskpy.agent(task, tools=[...], provider="anthropic")` runs a
+  tool-using agent over RiskPY's calculators on Claude (`ANTHROPIC_API_KEY`; `claude-opus-5-5`
+  by default, `claude-sonnet-5-5` and `claude-haiku-5-5` by name), any OpenAI-compatible Chat
+  Completions API (`OPENAI_API_KEY`, `OPENAI_BASE_URL`), a local Ollama model or OpenRouter.
+  Least privilege (an explicit tool allowlist is required), hard caps on turns, tool calls,
+  tokens and wall-clock seconds, schema-checked structured output, tool results treated as
+  untrusted data, and every model reply and tool call recorded in the audit ledger.
+- **Swarms.** `riskpy.swarm(job, shape=...)` runs several agents on one job under one shared
+  budget: `fan_out` (a worker per line of business or scenario, then a reducer), `vote`
+  (independent analysts, combined by a median/majority consensus with agreement statistics) and
+  `review` (an analyst and a reviewer who critiques until it approves). Every worker's provider,
+  model, tool calls and output are kept.
+- **Bring your own client.** `riskpy.tool_schemas(format="anthropic" | "openai" | "mcp")` gives
+  your client the tool definitions; `riskpy.execute_tool_call(call, tools=[...])` validates and
+  runs a model's tool call through the same checks, limits and ledger and returns a result that
+  is safe to send back (`.to_anthropic()`, `.to_openai()`, `.to_mcp()`).
+- **Still zero dependencies.** The HTTP is `urllib`; `ScriptedProvider` runs everything offline,
+  and can re-drive a recorded run from its ledger.
+- **`layer_loss`**, a new calculator: expected annual loss to a per-claim excess-of-loss layer
+  in closed form (34 calculators).
+- **Security refresh.** `cargo audit` and `pip-audit` clean; Dependabot updates folded in
+  (pyo3 0.30.1, zip 9.10.0, four Actions); an adversarial review of the agent surface found
+  9 defects in 0.9.0 (none high) and the review of the new agents module found more; all fixed
+  with regression tests. See Security.
+
+---
+
+## New
+
+### `riskpy.agents` — agents and swarms over your own AI API
+
+Docs: [Agents over your own AI API](https://slimboi34.github.io/RiskPY/agents-api/).
+Every function below is also at the top level (`riskpy.agent`, `riskpy.swarm`,
+`riskpy.tool_schemas`, `riskpy.execute_tool_call`), imported lazily.
+
+- `tool_schemas(format="anthropic", tools=None) -> list[dict]` — tool definitions in the
+  Anthropic (`input_schema`), OpenAI (`{"type": "function", ...}`) or MCP (`inputSchema`) shape.
+  `tools` is an allowlist of names, `"calculators"`, or None for every runnable calculator.
+- `execute_tool_call(call, *, tools=None, result_chars=None, via="agent") -> ToolResult` —
+  accepts an Anthropic `tool_use` block, an OpenAI `tool_calls` item, an MCP call or a
+  `(name, arguments)` pair; never raises for model input. `ToolResult(id, name, ok, content,
+  result, error)` with `to_anthropic()`, `to_openai()`, `to_mcp()`, `to_dict()`.
+- `agent(task, *, tools, provider=None, system=None, output_schema=None, budget=None,
+  max_turns=None, max_tool_calls=None, max_tokens=None, max_seconds=None,
+  max_output_tokens=None, audit=None, note=None, name="agent", result_chars=None,
+  max_output_attempts=3) -> AgentResult` — the tool loop. `AgentResult(name, role, ok, output,
+  text, stop, error, turns, tool_calls, input_tokens, output_tokens, seconds, provider,
+  ledger_head, transcript, ledger)`; `stop` is `completed`, `budget`, `refused`, `max_tokens`,
+  `invalid_output` or `error`.
+- `swarm(job, *, shape="fan_out", tools, provider=None, tasks=None, workers=3,
+  output_schema=None, reducer_schema=None, reduce=True, rounds=2, system=None, budget=None,
+  worker_turns=8, worker_tool_calls=16, parallel=True, audit=None, note=None,
+  result_chars=None) -> SwarmResult` — `SwarmResult(shape, ok, output, workers, budget,
+  ledger_head, reducer, reviews, consensus, error, ledger)`.
+- `Budget(max_turns=12, max_tool_calls=40, max_tokens=400_000, max_seconds=300.0,
+  max_output_tokens=8_192)` — thread-safe caps, shareable across agents.
+- Providers: `AnthropicProvider(api_key=None, model=None, base_url=None, timeout=120.0,
+  max_retries=2)`, `OpenAIProvider(api_key=None, model=None, base_url=None, timeout=120.0,
+  max_retries=2, name=None)` with `.ollama(model)` and `.openrouter(model)`,
+  `ScriptedProvider(script, model="scripted")` with `.from_ledger(source, agent=None)`,
+  `provider(spec=None, **kwargs)` ("anthropic", "anthropic:MODEL", "openai:MODEL",
+  "ollama:MODEL", "openrouter:MODEL", or from the environment), `configured_providers()`,
+  and the `Provider` base class (`complete(ModelRequest) -> ModelResponse`) for your own.
+- `consensus(outputs) -> {"value", "agreement", "n"}`, `validate_output(value, schema) ->
+  list[str]` (a JSON Schema subset), `CLAUDE_MODELS`, `DEFAULT_CLAUDE_MODEL`, `AGENT_LIMITS`.
+- Errors: **RP409** (tool not on the allowlist) and a new family **RP6xx** — RP601 provider not
+  configured, RP602 insecure endpoint, RP603 request failed, RP604 reply unusable, RP605 budget
+  used up, RP606 output does not match the schema, RP607 model declined, RP608 invalid agent
+  configuration.
+- Examples: `examples/agent_price_layer.py` (price an XoL layer with Claude) and
+  `examples/swarm_stress_portfolio.py` (stress-test a portfolio with a fan-out swarm); both run
+  offline with `--offline`.
+
+### `layer_loss` tool
+
+`layer_loss(expected_frequency, severity_mean, severity_sd, attachment, limit)`: Poisson claim
+counts, lognormal claim sizes from their money-scale mean and sd, per-claim layer
+`limit xs attachment`. Returns `expected_layer_loss`, `rate_on_line`, `claims_into_layer`,
+`claims_exhausting_layer`, `mean_loss_per_claim_into_layer`, `share_of_ground_up_loss` and the
+lognormal `severity_mu` / `severity_sigma`. Closed form, from the survival side so high layers
+keep their digits; checked against 40-digit mpmath quadrature (relative error ≤ 3e-14).
+
+### Diagnostics and context
+
+- `riskpy-doctor` has an `agents` check: the module loads, which providers the environment
+  configures (keys reported as set, never shown), and a warning for an `ANTHROPIC_BASE_URL` /
+  `OPENAI_BASE_URL` that is not HTTPS or loopback.
+- `riskpy-context` has an "Agents over your own AI API" section and lists `riskpy.agents`.
+- `audit.ReplayReport.events`: `agent:*` ledger entries are counted as events, not skipped.
+- `publish.yml` checks that the sdist and wheels contain only `riskpy/` and the Rust crates.
+
+---
+
+## Security
+
+There were two adversarial reviews, each confirming findings with a running repro (exit 1 while
+present). One covered the 0.9.0 agent surface (tools, MCP server, audit ledger, context,
+diagnostics). The other covered the new `riskpy.agents`. Nothing found was memory-unsafe, gave
+an agent access to files, or let an edited ledger entry pass `verify_chain`. Every finding is
+fixed and has a regression test (`tests/test_security_0100.py`, `tests/test_agents_api.py`).
+
+**The 0.9.0 agent surface (9 findings: 5 medium, 4 low)**
+
+- *medium* — The Clayton copula sampler drew u = 1 for every draw at θ below about 1e-16
+  (`1 + E/V` rounded to 1). The result was silently wrong: `capital_allocation(copula="clayton",
+  copula_theta=1e-20)` gave a total mean of 1,972 where 3 is right. It now samples
+  `exp(−log1p(E/V)/θ)`.
+- *medium* — Replay rebuilt a `$riskpy` ndarray tag with whatever dtype it named, so a 433-byte
+  hostile ledger line allocated 400 MB in `riskpy-audit replay`, `report --check` or
+  `riskpy_audit check=true`. Replay now refuses arrays over 64 MB, items over 64 KB, and shapes
+  that disagree with the data.
+- *medium* — A ledger path that was not a regular file was a problem. `RISKPY_AUDIT_FILE` or an
+  `riskpy-audit` path pointing at a FIFO hung every tool call (or the command) forever; pointing
+  at `/dev/zero` read without end. Ledgers are now opened non-blocking and must be regular files
+  (RP505). `riskpy-mcp --audit` checks this at startup.
+- *medium* — `scenario_table` replies were unbounded: a 10 KB request could ask for a 24 MB reply,
+  a 62 MB MCP response and a 24 MB ledger entry. A reply over `LIMITS["result_numbers"]`
+  (250,000 numbers) is now refused (RP405) after the base run and before the scenarios run.
+- *medium* — `riskpy-mcp` ran as many concurrent tool calls as the SDK's 40 worker threads.
+  Six calls at the documented limit took the server to 1.5 GB. At most `RISKPY_MCP_CONCURRENCY`
+  (default 2) now run at once. The slot is held inside the worker thread, so an abandoned
+  (cancelled) call keeps it until it really finishes.
+- *low/medium* — `audit.status()` (the `riskpy_audit` tool and `riskpy://audit`) parsed and
+  re-hashed the whole ledger on every call. It now streams and verifies incrementally (see
+  Changed).
+- *low* — With `RISKPY_TRACE_FILE` pointing at a FIFO, every call hung. `riskpy-tools trace` on
+  `/dev/zero` read without end. The trace file must now be a regular file, and the reader keeps
+  only the last N entries.
+- *low* — `riskpy-mcp` never answered a request whose arguments held an integer of 4,300 or more
+  digits (both parsers refused it). It now replies with -32700.
+- *low* — `sensitivity` with `relative=true` and a bump that overflows (`1e308`) gave RP304
+  without naming a parameter. It is now RP405 on `bump`.
+
+**The new `riskpy.agents` (10 findings before release: 5 medium, 5 low)**
+
+- *medium* — An allowed meta-tool (`sensitivity`, `scenario_table`) could drive a calculator
+  that was not on the allowlist. It may now drive only allowed tools (RP409).
+- *medium* — The token budget was checked only against usage already reported. One turn
+  carrying many large tool results could send a 149,000-token request under a 20,000-token cap,
+  and swarm workers in flight were not counted. Each request's size is now estimated and
+  charged before it is sent, and reserved across a swarm.
+- *medium* — A reply that dripped in a byte at a time held an agent far past `max_seconds`
+  (31 s for a 3 s cap): the socket timeout bounds one read, not the reply. Replies are now read
+  in chunks against the run's deadline.
+- *medium* — An `http_proxy` in the environment received loopback requests, and with them the
+  key, in clear. Loopback requests now use no proxy.
+- *medium* — `consensus()` (the vote swarm) was quadratic in the number of keys: 8 answers of
+  20,000 keys took 39 s. It is now linear and capped at 200 keys, and an oversized
+  `submit_result` answer is refused.
+- *low* — A worker's output could close its untrusted-data block early (`</worker_outputs>`).
+  `<` and `>` are now escaped inside data blocks.
+- *low* — NaN and Infinity in a provider's JSON were accepted, then broke `AgentResult.to_dict()`
+  and the next request. They are now refused (RP604 from a provider, RP406 in tool arguments).
+- *low* — `ScriptedProvider.from_ledger` raised bare errors on malformed entries and replayed
+  forged ones. It now verifies the hash chain (`verify=True`) and type-checks entries (RP604).
+- *low* — The API key was visible in tracebacks formatted with local variables (Sentry, rich,
+  `pytest -l`). Request headers now hide their values in `repr`.
+- *low* — Any `*.localhost` name counted as loopback, though many resolvers send such names
+  to DNS. Only `localhost` and loopback IPs count now, and a malformed URL is RP602 rather than
+  a bare `ValueError`. Token counts a provider reports as negative, non-numeric or absurd now
+  count as 0.
+
+**Dependencies.**
+- `cargo audit`: no advisories in the Rust core's 45 crates.
+- `pip-audit`: no known vulnerabilities in the dev, test, MCP and docs dependencies.
+- Folded in Dependabot #15 (pyo3 0.29.3 → 0.30.1, zip 9.8.1 → 9.10.0) and #13 (setup-python 7.1.0,
+  rust-cache 2.9.3, gh-action-pypi-publish 1.14.3). The older Actions PRs #1, #3, #4 and #6 were
+  already superseded.
+- pyo3 0.30 makes `skip_from_py_object` the default, so the explicit option on `Field` is gone.
+
+---
+
+## Changed
+
+- `audit.status()` and the `riskpy_audit` tool verify **incrementally**. They remember the
+  verified prefix (file identity, byte offset, entries, head), confirm the last verified line is
+  still in place, and check only lines appended since; a truncated or rewritten tail is verified
+  again from the start. A change to an older line that leaves the remembered tail in place is
+  caught by `verify_chain` and `riskpy-audit verify`, which always read everything.
+  `status(check=True)` reads only the last `replay_last` lines for its replay.
+- New refusals: `scenario_table` replies over 250,000 numbers (RP405); an overflowing relative
+  `sensitivity` bump (RP405 on `bump`); ledger and trace paths that are not regular files (RP505).
+- `LIMITS` gains `result_numbers` (250,000).
+- `riskpy-mcp` runs at most `RISKPY_MCP_CONCURRENCY` (default 2, at most 16) tool calls at once;
+  further calls wait.
+- `ReplayReport` gains `events`. `agent:*` entries are counted there, not under `skipped`.
+- Clayton copula samples at very small θ change (they were wrong). Other seeded results do not
+  change.
+
+---
+
+## Verified
+
+- 2,289 tests against the installed wheel (2,115 at 0.9.0). CI: Ubuntu 3.10–3.13, macOS and
+  Windows 3.10 and 3.13, Rust on all three.
+- `riskpy-verify --no-oracle` passes 125/125. `cargo test -p riskpy-core` and
+  `cargo clippy --all-targets -- -D warnings` are clean. `mkdocs build --strict` is clean.
+- Both examples run offline (tested). The HTTP providers are tested against a fake
+  Anthropic/OpenAI server on 127.0.0.1: wire format, headers, retries, redirects, timeouts,
+  oversized and malformed replies, and key redaction.
+- `layer_loss` matches 40-digit mpmath quadrature on four layers to ≤ 3e-14 relative.
+
+---
+
+## Known limits
+
+- `riskpy.agents` was tested against wire-format fakes, not a live Anthropic or OpenAI endpoint,
+  for this release.
+- A model can still follow instructions it reads in tool results. RiskPY marks them as data and
+  escapes them, but cannot make a model obey.
+- Token caps use the provider's reported usage plus an estimate of each request (characters / 4).
+  A provider that reports no usage is capped by turns, tool calls and seconds.
+- `max_seconds` is checked between steps and bounds each HTTP request. A single tool call
+  already running is not interrupted.
+- Redaction catches keys RiskPY was given and common key shapes. A secret of another shape typed
+  into a task is recorded as typed.
+- `validate_output` implements a JSON Schema subset (see the docs). Other keywords are ignored.
+- `audit.status()` checks new lines and the remembered tail only. Use `riskpy-audit verify` for
+  the whole file.
+
+---
+
+## Upgrading
+
+`pip install -U open-riskpy`. Nothing that worked in 0.9.0 needs changing, unless:
+- an agent drove `scenario_table` with replies over 250,000 numbers (split them over several calls);
+- `RISKPY_AUDIT_FILE` or `RISKPY_TRACE_FILE` pointed at something other than a regular file.
+
+To use the agents, set `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY` with `RISKPY_OPENAI_MODEL`, or run
+Ollama) and call `riskpy.agent(..., tools=[...])`.
+
+---
+
 # RiskPY v0.9.0 — Release Notes
 
 **Release date:** 2026-11-22  
