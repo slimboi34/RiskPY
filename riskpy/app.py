@@ -1,4 +1,5 @@
 import csv
+import io
 
 try:
     import tkinter as tk
@@ -27,6 +28,18 @@ except ImportError as exc:  # pragma: no cover
 from .cpp_underwriter import RiskEngine, ExcelExporter, Field, FactorModel, MonteCarloSimulator
 
 _PREMIUM = "premium_output"
+
+
+def _csv_text(path) -> str:
+    """A CSV file's text: UTF-8, with or without the byte-order mark Excel's "CSV UTF-8" starts
+    with, else Windows-1252 (Excel's plain "CSV"). The mark used to stay on the first column's
+    name, so that input was missing from every row and the book was priced without it."""
+    with open(path, "rb") as file:
+        data = file.read()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
 
 
 class UnderwritingApp:
@@ -95,7 +108,7 @@ class UnderwritingApp:
         success_count = 0
         batch_inputs = []
         batch_premiums = []
-        with open(csv_filepath, mode='r', newline='') as file:
+        with io.StringIO(_csv_text(csv_filepath), newline='') as file:
             reader = csv.DictReader(file)
             for row in reader:
                 parsed_inputs = {}

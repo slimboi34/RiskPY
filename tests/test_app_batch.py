@@ -91,3 +91,25 @@ def test_factor_model_drives_quotes_and_batches(tmp_path):
     assert count == 3
     assert total == pytest.approx(2100.0 + 500.0 + 1500.0)
     assert out_file.exists()
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1252"])
+def test_batch_reads_every_csv_encoding_excel_writes(tmp_path, encoding):
+    """Excel's "CSV UTF-8" starts with a byte-order mark: it stayed on the first column's name,
+    so the first input was missing from every row and the book was priced at 0."""
+    app = UnderwritingApp(title="Test")
+    app.add_field("property_value", "Property Value", "A")
+    app.add_field("client", "Client", "B")
+    app.set_premium_column("C", "Final Premium")
+    seen = []
+
+    def logic(inputs):
+        seen.append(inputs)
+        return inputs.get("property_value", 0.0) * 0.01
+
+    app.set_logic(logic)
+    source = tmp_path / "book.csv"
+    source.write_bytes("property_value,client\r\n500000,Zoë\r\n750000,José\r\n".encode(encoding))
+    total, count = app.calculate_batch(str(source), str(tmp_path / "out.xlsx"))
+    assert (total, count) == (12500.0, 2)
+    assert [row["client"] for row in seen] == ["Zoë", "José"] and set(seen[0]) == {"property_value", "client"}

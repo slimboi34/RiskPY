@@ -1,3 +1,24 @@
+# RiskPY v0.10.1 — Release Notes
+
+**Release date:** 2026-12-28  
+**Type:** Patch release — batch pricing of CSV files saved by Excel  
+**Install:** `pip install -U open-riskpy`
+
+## Fixed
+
+- **`UnderwritingApp.calculate_batch` could price a book without its first column.** Excel's
+  "CSV UTF-8" format starts the file with a byte-order mark, which stayed on the first column's
+  name: that input was then missing from every row, and the premiums were wrong with no error
+  (a book rated on its first column alone came out at 0). The mark is now removed. **If you
+  priced a batch from a "CSV UTF-8" file with an earlier version, price it again.**
+- A CSV saved by Excel as plain "CSV" (Windows-1252) with accented names is now read on every
+  system. It raised `UnicodeDecodeError` on macOS and Linux, and a UTF-8 file's accented text
+  was exported garbled on Windows.
+
+No calculator, simulation or agent behaviour changes.
+
+---
+
 # RiskPY v0.10.0 — Release Notes
 
 **Release date:** 2026-12-18  

@@ -40,7 +40,7 @@ result.plot("dashboard")         # distribution, exceedance, convergence, tornad
 [![Python](https://img.shields.io/pypi/pyversions/open-riskpy.svg)](https://pypi.org/project/open-riskpy/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> **v0.10.0** — **secure agents and swarms over your own AI API.** `riskpy.agent(...)` runs a
+> **v0.10.1** fixes batch pricing of CSV files saved by Excel as "CSV UTF-8". **v0.10.0** — **secure agents and swarms over your own AI API.** `riskpy.agent(...)` runs a
 > tool-using agent on Claude (`ANTHROPIC_API_KEY`), any OpenAI-compatible API or a local Ollama
 > model, with an explicit tool allowlist, hard caps on turns, tool calls, tokens and seconds,
 > schema-checked output, and every model reply and tool call in the audit ledger;
